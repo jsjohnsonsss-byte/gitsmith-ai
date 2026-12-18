@@ -1,0 +1,20 @@
+{
+  "name": "GitSmith AI",
+  "short_name": "GitSmith",
+  "description": "AI dev assistant with direct GitHub API control",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
