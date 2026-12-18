@@ -30,6 +30,14 @@ const DEFAULT_QUESTIONS = [
 
 const STEPS = ['Ключ ИИ-шлюза', 'GitHub-репозиторий', 'Память проекта', 'Интервью идеи', 'Первый скелет MVP'];
 
+const URL_PRESETS = [
+  { label: 'Polza AI', baseUrl: 'https://api.polza.ai/api/v1', cheap: 'deepseek/deepseek-chat', pro: 'anthropic/claude-sonnet-4.5' },
+  { label: 'ProxyAPI', baseUrl: 'https://api.proxyapi.ru/openai/v1', cheap: 'gpt-4o-mini', pro: 'gpt-4.1' },
+  { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', cheap: 'deepseek/deepseek-chat', pro: 'anthropic/claude-sonnet-4.5' },
+  { label: 'Google AI Studio', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', cheap: 'gemini-2.5-flash', pro: 'gemini-2.5-pro' },
+  { label: 'AITUNNEL', baseUrl: 'https://api.aitunnel.ru/v1', cheap: 'deepseek/deepseek-chat', pro: 'anthropic/claude-sonnet-4.5' }
+];
+
 function today() {
   const d = new Date();
   return d.getFullYear() + '-' +
@@ -56,6 +64,7 @@ export class Onboarding {
     };
     this.data = {
       provider: 'openrouter', apiKey: '',
+      baseUrl: null, modelCheap: '', modelPro: '', modelRouter: '',
       owner: '', repo: '', branch: 'main', token: '', projectId: null,
       idea: '', answers: {}
     };
@@ -187,6 +196,9 @@ export class Onboarding {
       b.addEventListener('click', () => {
         this.data.provider = id;
         this.data.apiKey = '';
+        this.data.baseUrl = null;
+        this.data.modelCheap = '';
+        this.data.modelPro = '';
         this.check.ai = null;
         this.check.aiError = '';
         this.render();
@@ -196,10 +208,30 @@ export class Onboarding {
     box.appendChild(chips);
 
     const meta = AI.PROVIDERS[this.data.provider] || AI.PROVIDERS.openrouter;
+    const settings = this.ui.getSettings();
+    const conf = (settings && settings.ai && settings.ai.providers && settings.ai.providers[this.data.provider]) || {};
+
     box.appendChild(el('div', 'wiz__box',
-      meta.hint + '\n\nBase URL: ' + (meta.baseUrl || '—') +
+      meta.hint + '\n\nBase URL: ' + (meta.baseUrl || 'укажи вручную ниже') +
       '\nЭконом: ' + (meta.cheap || '—') +
       '\nМастер: ' + (meta.pro || '—')));
+
+    const presets = el('div');
+    URL_PRESETS.forEach((p) => {
+      const b = el('button', 'opt', p.label);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        this.data.baseUrl = p.baseUrl;
+        this.data.modelCheap = p.cheap;
+        this.data.modelPro = p.pro;
+        this.check.ai = null;
+        this.check.aiError = '';
+        this.render();
+      });
+      presets.appendChild(b);
+    });
+    box.appendChild(el('p', 'muted', 'Быстрый выбор адреса:'));
+    box.appendChild(presets);
 
     const input = el('input', 'input');
     input.type = 'password';
@@ -213,6 +245,44 @@ export class Onboarding {
     });
     box.appendChild(input);
 
+    /* Base URL — редактируется всегда, включая Custom URL */
+    const url = el('input', 'input');
+    url.type = 'text';
+    url.inputMode = 'url';
+    url.spellcheck = false;
+    url.setAttribute('autocapitalize', 'off');
+    url.setAttribute('enterkeyhint', 'done');
+    url.placeholder = 'Base URL, например https://api.aitunnel.ru/v1';
+    url.value = (this.data.baseUrl !== null && this.data.baseUrl !== undefined)
+      ? this.data.baseUrl
+      : (conf.baseUrl || meta.baseUrl || '');
+    url.addEventListener('input', () => {
+      this.data.baseUrl = url.value.trim();
+      this.check.ai = null;
+      this.check.aiError = '';
+    });
+    box.appendChild(url);
+
+    const cheap = el('input', 'input');
+    cheap.placeholder = 'Модель Эконом (напр. deepseek/deepseek-chat)';
+    cheap.autocomplete = 'off';
+    cheap.value = this.data.modelCheap || conf.modelCheap || meta.cheap || '';
+    cheap.addEventListener('input', () => {
+      this.data.modelCheap = cheap.value.trim();
+      this.check.ai = null;
+    });
+    box.appendChild(cheap);
+
+    const pro = el('input', 'input');
+    pro.placeholder = 'Модель Мастер (напр. anthropic/claude-sonnet-4.5)';
+    pro.autocomplete = 'off';
+    pro.value = this.data.modelPro || conf.modelPro || meta.pro || '';
+    pro.addEventListener('input', () => {
+      this.data.modelPro = pro.value.trim();
+      this.check.ai = null;
+    });
+    box.appendChild(pro);
+
     const test = el('button', 'btn btn--ghost btn--block', 'Проверить связь (1 микро-запрос)');
     test.type = 'button';
     test.addEventListener('click', () => this.testAI(test));
@@ -221,7 +291,7 @@ export class Onboarding {
     if (this.check.ai === true) box.appendChild(el('p', 'wiz__ok', 'Связь есть, модель ответила. Можно идти дальше.'));
     if (this.check.ai === false) box.appendChild(el('p', 'wiz__bad', this.check.aiError || 'Проверка не удалась'));
 
-    box.appendChild(el('p', 'muted', 'Ключ хранится только на устройстве и вычищается из всех запросов к модели.'));
+    box.appendChild(el('p', 'muted', 'Base URL и модели можно править вручную для любого шлюза. Ключ хранится только на устройстве.'));
   }
 
   async testAI(btn) {
@@ -235,12 +305,23 @@ export class Onboarding {
     try {
       const settings = this.ui.getSettings();
       if (!settings.ai.providers[this.data.provider]) settings.ai.providers[this.data.provider] = {};
-      settings.ai.providers[this.data.provider].apiKey = key;
+      const conf = settings.ai.providers[this.data.provider];
+
+      conf.apiKey = key;
+      if (this.data.baseUrl) conf.baseUrl = this.data.baseUrl;
+      if (this.data.modelCheap) conf.modelCheap = this.data.modelCheap;
+      if (this.data.modelPro) conf.modelPro = this.data.modelPro;
+      if (conf.modelCheap && !conf.modelPro) conf.modelPro = conf.modelCheap;
+      if (conf.modelPro && !conf.modelCheap) conf.modelCheap = conf.modelPro;
+
       settings.ai.activeProvider = this.data.provider;
       AI.applyPresets(settings);
       await this.ui.setSettings(settings);
 
       const cfg = AI.getActiveProvider(this.ui.getSettings());
+      if (!cfg.baseUrl) throw new Error('Укажи Base URL — для Custom URL он обязателен');
+      if (!cfg.cheapModel && !cfg.proModel) throw new Error('Укажи хотя бы одну модель');
+
       const ping = await AI.pingProvider(cfg);
       if (this.ui.addUsage) this.ui.addUsage(ping.usage);
       this.check.ai = true;
