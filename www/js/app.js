@@ -16,6 +16,15 @@ const DEVLOG_HEADER = '# DEVLOG\n\nТехнический журнал. Форм
 const ARCH_HEADER = '# ARCHITECTURE\n\nКарта проекта для AI-ассистента.\n\n## Файлы\n';
 const RULES_FALLBACK = '# .ai-rules.md\n\n- Не удаляй существующие функции без прямого указания.\n- Отдавай файлы целиком, без заглушек.\n- Заполняй <plan> перед правкой.\n';
 
+const URL_PRESETS = [
+  { id: 'polza', label: 'Polza AI', baseUrl: 'https://api.polza.ai/api/v1', cheap: 'deepseek/deepseek-chat', pro: 'anthropic/claude-sonnet-4.5', router: 'deepseek/deepseek-chat' },
+  { id: 'proxyapi', label: 'ProxyAPI', baseUrl: 'https://api.proxyapi.ru/openai/v1', cheap: 'gpt-4o-mini', pro: 'gpt-4.1', router: 'gpt-4o-mini' },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', cheap: 'deepseek/deepseek-chat', pro: 'anthropic/claude-sonnet-4.5', router: 'google/gemini-2.5-flash' },
+  { id: 'google', label: 'Google AI Studio', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', cheap: 'gemini-2.5-flash', pro: 'gemini-2.5-pro', router: 'gemini-2.5-flash' },
+  { id: 'aitunnel', label: 'AITUNNEL', baseUrl: 'https://api.aitunnel.ru/v1', cheap: 'deepseek/deepseek-chat', pro: 'anthropic/claude-sonnet-4.5', router: 'deepseek/deepseek-chat' },
+  { id: 'custom', label: 'Custom URL', baseUrl: '', cheap: '', pro: '', router: '' }
+];
+
 const state = {
   settings: null,
   projects: [],
@@ -135,8 +144,8 @@ function setBusy(on) {
   if (!action) return;
   action.classList.toggle('is-stop', !!on);
   action.setAttribute('aria-label', on ? 'Остановить' : 'Отправить');
-  $('act-send').hidden = !!on;
-  $('act-stop').hidden = !on;
+  if ($('act-send')) $('act-send').hidden = !!on;
+  if ($('act-stop')) $('act-stop').hidden = !on;
 }
 
 /* ---------------- вьюпорт / клавиатура ---------------- */
@@ -189,6 +198,7 @@ function switchTab(name) {
       loadTree().catch(function (e) { toast(e.message, 'err'); });
     }
     if (target === 'keys') {
+      renderPresetRow();
       renderProviders();
       renderGuardInputs();
       renderHeader();
@@ -292,6 +302,40 @@ function hasAnyKey() {
   });
 }
 
+/* ---------------- пресеты URL ---------------- */
+
+function presetTarget(id) {
+  return AI.PROVIDER_IDS.indexOf(id) >= 0 ? id : 'custom';
+}
+
+function renderPresetRow() {
+  const box = $('preset-row');
+  if (!box || !state.settings) return;
+  box.textContent = '';
+
+  URL_PRESETS.forEach(function (p) {
+    const b = el('button', 'opt', p.label);
+    b.type = 'button';
+    b.addEventListener('click', async function () {
+      const target = presetTarget(p.id);
+      if (!state.settings.ai.providers[target]) state.settings.ai.providers[target] = {};
+      const conf = state.settings.ai.providers[target];
+      if (p.baseUrl) conf.baseUrl = p.baseUrl;
+      if (p.cheap) conf.modelCheap = p.cheap;
+      if (p.pro) conf.modelPro = p.pro;
+      if (p.router) conf.modelRouter = p.router;
+      state.settings.ai.activeProvider = target;
+      try { state.settings = await db.saveSettings(state.settings); } catch (e) { /* ignore */ }
+      renderPresetRow();
+      renderProviders();
+      renderHeader();
+      updateEstimate();
+      toast('Пресет «' + p.label + '» применён' + (p.id !== target ? ' в профиль Custom URL' : ''));
+    });
+    box.appendChild(b);
+  });
+}
+
 /* ---------------- провайдеры ---------------- */
 
 function renderProviders() {
@@ -302,6 +346,7 @@ function renderProviders() {
 
   AI.PROVIDER_IDS.forEach(function (id) {
     const meta = AI.PROVIDERS[id];
+    if (!meta) return;
     const conf = state.settings.ai.providers[id] || {};
     const has = !!String(conf.apiKey || '').trim();
 
@@ -316,19 +361,28 @@ function renderProviders() {
 
     const fields = [
       ['apiKey', 'API key', conf.apiKey || '', 'password'],
-      ['baseUrl', 'Base URL', conf.baseUrl || meta.baseUrl || '', 'text'],
+      ['baseUrl', 'Base URL', conf.baseUrl || meta.baseUrl || (id === 'custom' ? 'https://api.aitunnel.ru/v1' : ''), 'text'],
       ['modelCheap', 'Эконом-модель', conf.modelCheap || meta.cheap || '', 'text'],
       ['modelPro', 'Мастер-модель', conf.modelPro || meta.pro || '', 'text'],
       ['modelRouter', 'Модель-роутер', conf.modelRouter || meta.router || '', 'text']
     ];
 
     fields.forEach(function (f) {
-      const inp = el('input', 'input');
+      const inp = el('input', 'input' + (f[0] === 'baseUrl' ? ' input--url' : ''));
       inp.type = f[3];
       inp.placeholder = f[1];
       inp.value = f[2];
       inp.setAttribute('data-f', f[0]);
       inp.autocomplete = 'off';
+      inp.readOnly = false;
+      inp.disabled = false;
+      if (f[0] === 'baseUrl') {
+        inp.inputMode = 'url';
+        inp.spellcheck = false;
+        inp.setAttribute('autocapitalize', 'off');
+        inp.setAttribute('enterkeyhint', 'done');
+        inp.title = 'Base URL можно править вручную';
+      }
       card.appendChild(inp);
     });
 
@@ -417,10 +471,10 @@ async function saveNet() {
 function renderGuardInputs() {
   if (!state.settings) return;
   const g = state.settings.guard;
-  $('guard-diff').value = String(g.diffPercent);
-  $('guard-timeout').value = String(Math.round(g.timeoutMs / 1000));
-  $('guard-retries').value = String(g.retries);
-  $('guard-autodiag').checked = !!g.autoDiagnose;
+  if ($('guard-diff')) $('guard-diff').value = String(g.diffPercent);
+  if ($('guard-timeout')) $('guard-timeout').value = String(Math.round(g.timeoutMs / 1000));
+  if ($('guard-retries')) $('guard-retries').value = String(g.retries);
+  if ($('guard-autodiag')) $('guard-autodiag').checked = !!g.autoDiagnose;
 }
 
 async function saveGuard() {
@@ -432,7 +486,8 @@ async function saveGuard() {
     diffPercent: diff,
     timeoutMs: timeout,
     retries: retries,
-    autoDiagnose: !!$('guard-autodiag').checked
+    autoDiagnose: !!$('guard-autodiag').checked,
+    diagnoseDelayMs: (state.settings.guard && state.settings.guard.diagnoseDelayMs) || 10000
   };
   try { state.settings = await db.saveSettings(state.settings); } catch (e) { /* ignore */ }
   toast('Настройки защиты сохранены', 'ok');
@@ -566,7 +621,7 @@ async function activateProject(project, opts) {
   state.tree = [];
   state.treeFilter = '';
   state.attached.clear();
-  $('file-search').value = '';
+  if ($('file-search')) $('file-search').value = '';
   closeViewer();
   renderAttachBadge();
 
@@ -922,10 +977,10 @@ function renderMessages() {
     wrapper.appendChild(el('div', null,
       'Опиши задачу одной фразой: ассистент прочитает карту, выберет файлы, напишет код и покажет предпросмотр.'));
     wrapper.appendChild(startCard());
-    box.appendChild(wrapper);
     if (!hasAnyKey()) {
       wrapper.appendChild(el('div', 'card__title', 'API-ключ не задан — открой вкладку «Ключи»'));
     }
+    box.appendChild(wrapper);
     return;
   }
 
@@ -1083,12 +1138,12 @@ function buildMessage(m, index) {
       if (d.conclusion === 'failure') {
         card.appendChild(el('div', 'plan__status err',
           'Сборка упала: ' + (d.name || 'workflow') + (d.source ? ' (источник: ' + d.source + ')' : '')));
-        const row3 = el('div', 'plan__actions');
         const attempts = Number(plan.fixAttempts) || 0;
         if (attempts >= 2) {
           card.appendChild(el('div', 'plan__status warn',
             'Авто-исправление уже пробовали 2 раза. Дальше — вручную или напиши задачу в чат.'));
         } else {
+          const row3 = el('div', 'plan__actions');
           row3.appendChild(btn('Исправить ошибку сборки (' + (2 - attempts) + ')', 'btn btn--primary',
             function () { fixBuild(index); }));
           card.appendChild(row3);
@@ -1324,6 +1379,7 @@ async function runTask(task) {
     const out = res.output;
     const plan = {
       reasoning_plan: out.plan,
+      summary: out.summary,
       files: out.files.map(function (f) { return { path: f.path, content: f.content }; }),
       updated_architecture: out.architecture || null,
       new_devlog_entry: out.devlog || '',
@@ -1462,7 +1518,8 @@ async function applyPlan(index, force) {
     saveChat();
 
     if (state.settings.guard.autoDiagnose) {
-      setTimeout(function () { diagnoseMsg(plan, false); }, 4000);
+      const delay = Number(state.settings.guard.diagnoseDelayMs) || 10000;
+      setTimeout(function () { diagnoseMsg(plan, false); }, delay);
     }
   } catch (err) {
     if (isAbortError(err)) {
@@ -1485,10 +1542,16 @@ async function applyPlan(index, force) {
 }
 
 function commitMessage(plan) {
-  const count = plan.files.length;
-  const summary = String(plan.summary || '').replace(/\s+/g, ' ').trim();
-  const base = summary ? summary.slice(0, 60) : 'update';
-  return 'ai: ' + base + ' [' + count + ' file' + (count === 1 ? '' : 's') + ']';
+  const files = (plan && plan.files) || [];
+  const count = files.length;
+  let summary = String((plan && plan.summary) || '').replace(/\s+/g, ' ').trim();
+  summary = summary.replace(/^["'`]+|["'`]+$/g, '');
+  if (!summary) {
+    const firstPath = files[0] ? files[0].path : '';
+    summary = firstPath ? 'обновление ' + firstPath : 'обновление файлов';
+  }
+  const head = summary.slice(0, 72);
+  return 'ai: ' + head + ' [' + count + ' file' + (count === 1 ? '' : 's') + ']';
 }
 
 /* ---------------- диагностика сборки ---------------- */
@@ -1774,6 +1837,7 @@ async function doImport(e) {
 
     renderHeader();
     renderTokens();
+    renderPresetRow();
     renderProviders();
     renderProjects();
     renderMemoryStatus();
@@ -1800,6 +1864,7 @@ function openProviderSheet() {
 
   AI.PROVIDER_IDS.forEach(function (id) {
     const meta = AI.PROVIDERS[id];
+    if (!meta) return;
     const conf = state.settings.ai.providers[id] || {};
     const has = !!String(conf.apiKey || '').trim();
     const b = el('button', 'sheet__item' + (id === active ? ' is-active' : ''));
@@ -1812,6 +1877,7 @@ function openProviderSheet() {
       try { state.settings = await db.saveSettings(state.settings); } catch (e) { /* ignore */ }
       const sheet = $('sheet-provider');
       if (sheet) sheet.hidden = true;
+      renderPresetRow();
       renderHeader();
       renderProviders();
       updateEstimate();
@@ -1848,8 +1914,7 @@ function bindEvents() {
   const drawer = $('drawer');
   if (drawer) {
     drawer.addEventListener('click', function (e) {
-      const closeHit = e.target.closest('[data-drawer="close"]');
-      if (closeHit) { closeDrawer(); return; }
+      if (e.target.closest('[data-drawer="close"]')) { closeDrawer(); return; }
       const tabHit = e.target.closest('[data-drawer-tab]');
       if (tabHit) { switchTab(tabHit.getAttribute('data-drawer-tab')); return; }
     });
@@ -1950,9 +2015,7 @@ function bindEvents() {
   if ($('btn-file-save')) $('btn-file-save').addEventListener('click', saveFile);
   if ($('btn-new-file')) $('btn-new-file').addEventListener('click', newFile);
 
-  if ($('provider-list')) {
-    $('provider-list').addEventListener('input', onProviderInput);
-  }
+  if ($('provider-list')) $('provider-list').addEventListener('input', onProviderInput);
   if ($('btn-reset-session')) $('btn-reset-session').addEventListener('click', resetSession);
   if ($('btn-save-net')) $('btn-save-net').addEventListener('click', saveNet);
   if ($('btn-save-guard')) $('btn-save-guard').addEventListener('click', saveGuard);
@@ -2033,6 +2096,7 @@ async function boot() {
       getSettings: function () { return state.settings; },
       setSettings: async function (next) {
         state.settings = await db.saveSettings(next);
+        renderPresetRow();
         renderHeader();
         renderTokens();
       },
@@ -2061,6 +2125,7 @@ async function boot() {
   try {
     renderHeader();
     renderTokens();
+    renderPresetRow();
     renderProviders();
     renderGuardInputs();
     renderProjects();
@@ -2082,7 +2147,6 @@ async function boot() {
 
   switchTab('chat');
 
-  /* первый запуск: пустая база или нет ключей — сразу показываем мастер */
   const needWizard = !state.projects.length || !hasAnyKey();
   if (needWizard) {
     setTimeout(function () {
