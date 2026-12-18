@@ -487,7 +487,7 @@ async function saveGuard() {
     timeoutMs: timeout,
     retries: retries,
     autoDiagnose: !!$('guard-autodiag').checked,
-    diagnoseDelayMs: (state.settings.guard && state.settings.guard.diagnoseDelayMs) || 10000
+    diagnoseDelayMs: Number(state.settings.guard && state.settings.guard.diagnoseDelayMs) || 10000
   };
   try { state.settings = await db.saveSettings(state.settings); } catch (e) { /* ignore */ }
   toast('Настройки защиты сохранены', 'ok');
@@ -1379,7 +1379,7 @@ async function runTask(task) {
     const out = res.output;
     const plan = {
       reasoning_plan: out.plan,
-      summary: out.summary,
+      summary: out.summary || '',
       files: out.files.map(function (f) { return { path: f.path, content: f.content }; }),
       updated_architecture: out.architecture || null,
       new_devlog_entry: out.devlog || '',
@@ -1544,12 +1544,15 @@ async function applyPlan(index, force) {
 function commitMessage(plan) {
   const files = (plan && plan.files) || [];
   const count = files.length;
+
   let summary = String((plan && plan.summary) || '').replace(/\s+/g, ' ').trim();
   summary = summary.replace(/^["'`]+|["'`]+$/g, '');
+
   if (!summary) {
     const firstPath = files[0] ? files[0].path : '';
     summary = firstPath ? 'обновление ' + firstPath : 'обновление файлов';
   }
+
   const head = summary.slice(0, 72);
   return 'ai: ' + head + ' [' + count + ' file' + (count === 1 ? '' : 's') + ']';
 }
