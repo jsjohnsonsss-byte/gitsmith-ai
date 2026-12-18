@@ -7,10 +7,10 @@ import { universalFetch, base64ToBytes, unzipToText, abortError, isAbortError } 
 const API_ROOT = 'https://api.github.com';
 const TEXT_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|json|md|txt|css|scss|sass|less|html|htm|xml|svg|yml|yaml|toml|ini|env|sh|bash|py|rb|go|rs|java|kt|kts|gradle|php|cs|cpp|c|h|hpp|swift|dart|sql|vue|svelte|astro|lua|pl|r|ex|exs|erl|hs|clj|zig|nim|v|sol|tf|proto|graphql|gql|prisma|lock)$/i;
 
-function sleep(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, Math.max(0, ms)); }); }
 
 export function encodePath(p) {
-  return String(p || '').replace(/^\/+/, '').split('/').map((s) => encodeURIComponent(s)).join('/');
+  return String(p || '').replace(/^\/+/, '').split('/').map(function (s) { return encodeURIComponent(s); }).join('/');
 }
 
 export function utf8ToBase64(text) {
@@ -118,10 +118,12 @@ export class GitHub {
       if (res.status === 401) message = 'GitHub: токен недействителен или истёк';
       if (res.status === 403) message = 'GitHub: доступ запрещён (проверь права токена)';
       if (res.status === 404) message = 'GitHub: не найдено (repo / ветка / файл)';
-      if (res.status === 409) message = 'GitHub: конфликт содержимого';
+      if (res.status === 409) message = 'GitHub: конфликт содержимого (репозиторий пуст или SHA устарел)';
       if (res.status === 422) message = 'GitHub: невалидный запрос или ветка ушла вперёд';
       if (data && data.message) message += ' — ' + data.message;
-      throw new GitHubError(message, res.status, data);
+      const err = new GitHubError(message, res.status, data);
+      err.code = res.status;
+      throw err;
     }
 
     return data;
@@ -142,11 +144,11 @@ export class GitHub {
       defaultBranch: null, notes: [], message: ''
     };
 
+    let repo = null;
     try {
-      const repo = await this.api(this.base, { signal: signal });
+      repo = await this.api(this.base, { signal: signal });
       out.read = true;
       out.defaultBranch = (repo && repo.default_branch) || null;
-      if (repo && repo.permissions && repo.permissions.push) out.write = true;
       out.notes.push('чтение репозитория: ок');
     } catch (err) {
       if (isAbortError(err)) throw err;
@@ -154,18 +156,40 @@ export class GitHub {
     }
 
     if (out.read) {
-      try {
-        await this.api(this.base + '/git/blobs', {
-          method: 'POST',
-          body: { content: 'gitsmith-probe', encoding: 'utf-8' },
-          signal: signal
-        });
+      const pushPerm = !!(repo && repo.permissions && repo.permissions.push);
+
+      if (pushPerm) {
+        /* права на запись уже известны из метаданных — тестовый POST не нужен */
         out.write = true;
         out.notes.push('запись (Contents: Read and write): ок');
-      } catch (err) {
-        if (isAbortError(err)) throw err;
-        out.write = false;
-        out.notes.push('запись: нет прав — нужен Contents: Read and write');
+      } else {
+        try {
+          await this.api(this.base + '/git/blobs', {
+            method: 'POST',
+            body: { content: 'gitsmith-probe', encoding: 'utf-8' },
+            signal: signal
+          });
+          out.write = true;
+          out.notes.push('запись (Contents: Read and write): ок');
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          const isEmpty = err && (
+            err.status === 409 ||
+            /empty/i.test(String(err.message || ''))
+          );
+          if (isEmpty) {
+            /* 409 Git Repository is empty — это нормально для нового репозитория */
+            out.write = true;
+            out.empty = true;
+            out.notes.push('запись: ок (репозиторий пока пустой)');
+          } else if (err && (err.status === 401 || err.status === 403 || err.status === 404)) {
+            out.write = false;
+            out.notes.push('запись: нет прав — нужен Contents: Read and write');
+          } else {
+            out.write = false;
+            out.notes.push('запись: проверка не удалась — ' + (err.message || 'неизвестная ошибка'));
+          }
+        }
       }
     }
 
@@ -174,7 +198,7 @@ export class GitHub {
       out.branchOk = true;
     } catch (err) {
       if (isAbortError(err)) throw err;
-      if (err && err.status === 404) {
+      if (err && (err.status === 404 || err.status === 409)) {
         out.empty = true;
         out.notes.push('ветка ' + this.branch + ' не найдена — репозиторий пустой (это нормально)');
       }
@@ -195,7 +219,7 @@ export class GitHub {
     if (out.actionsRead && out.workflows) {
       try {
         const runs = await this.listRuns(signal, 5);
-        const run = runs.filter((r) => r && r.conclusion === 'failure')[0] || runs[0];
+        const run = runs.filter(function (r) { return r && r.conclusion === 'failure'; })[0] || runs[0];
         if (run) {
           const jobs = await this.getJobs(run.id, signal);
           const job = (jobs || [])[0];
@@ -208,15 +232,17 @@ export class GitHub {
       } catch (e) { /* аннотации не обязательны */ }
     }
 
-    out.message = !out.read
-      ? 'Репозиторий недоступен — проверь owner/repo и токен'
-      : !out.write
-        ? 'Токен без права записи: нужен Contents: Read and write'
-        : out.empty
-          ? 'Права есть. Репозиторий пустой — мастер создаст первый коммит через Contents API'
-          : out.branchOk
-            ? 'Чтение и запись работают, ветка найдена'
-            : 'Запись есть, ветка ' + this.branch + ' будет создана автоматически';
+    if (!out.read) {
+      out.message = 'Репозиторий недоступен — проверь owner/repo и токен';
+    } else if (!out.write) {
+      out.message = 'Токен без права записи: нужен Contents: Read and write';
+    } else if (out.empty) {
+      out.message = 'Права есть. Репозиторий пустой — мастер создаст первый коммит через Contents API';
+    } else if (out.branchOk) {
+      out.message = 'Чтение и запись работают, ветка найдена';
+    } else {
+      out.message = 'Запись есть, ветка ' + this.branch + ' будет создана автоматически';
+    }
 
     return out;
   }
@@ -267,21 +293,23 @@ export class GitHub {
 
   async listAllPaths(signal, limit) {
     let tree = null;
-    try { tree = await this.getTree(signal); } catch (err) {
+    try {
+      tree = await this.getTree(signal);
+    } catch (err) {
       if (isAbortError(err)) throw err;
       return [];
     }
     const max = limit || 800;
     return ((tree && tree.tree) || [])
-      .filter((t) => t && t.type === 'blob')
-      .map((t) => t.path)
+      .filter(function (t) { return t && t.type === 'blob'; })
+      .map(function (t) { return t.path; })
       .slice(0, max);
   }
 
   async hasWorkflows(signal) {
     try {
       const paths = await this.listAllPaths(signal, 800);
-      return paths.some((p) => /^\.github\/workflows\/.+\.ya?ml$/i.test(p));
+      return paths.some(function (p) { return /^\.github\/workflows\/.+\.ya?ml$/i.test(p); });
     } catch (err) {
       if (isAbortError(err)) throw err;
       return false;
@@ -290,7 +318,7 @@ export class GitHub {
 
   async getWorkflowFiles(signal) {
     const paths = await this.listAllPaths(signal, 800);
-    const wf = paths.filter((p) => /^\.github\/workflows\/.+\.ya?ml$/i.test(p)).slice(0, 2);
+    const wf = paths.filter(function (p) { return /^\.github\/workflows\/.+\.ya?ml$/i.test(p); }).slice(0, 2);
     const out = [];
     for (let i = 0; i < wf.length; i++) {
       try {
@@ -308,7 +336,7 @@ export class GitHub {
       data = await this.api(this.base + '/contents/' + encodePath(clean) + '?ref=' + encodeURIComponent(this.branch), { signal: signal });
     } catch (err) {
       if (isAbortError(err)) throw err;
-      if (err && err.status === 404) {
+      if (err && (err.status === 404 || err.status === 409)) {
         const e = new GitHubError('Файл не найден: ' + clean, 404, null);
         e.code = 'NOT_FOUND';
         throw e;
@@ -323,7 +351,9 @@ export class GitHub {
       content = base64ToUtf8(data.content);
     } else if (data.sha && data.size > 0) {
       const blob = await this.api(this.base + '/git/blobs/' + data.sha, { signal: signal });
-      content = blob && blob.content ? (blob.encoding === 'base64' ? base64ToUtf8(blob.content) : blob.content) : '';
+      content = blob && blob.content
+        ? (blob.encoding === 'base64' ? base64ToUtf8(blob.content) : blob.content)
+        : '';
     }
 
     this._shaCache.set(clean, data.sha);
@@ -366,16 +396,20 @@ export class GitHub {
 
   async listCodeFiles(signal, limit) {
     let tree = null;
-    try { tree = await this.getTree(signal); } catch (err) {
+    try {
+      tree = await this.getTree(signal);
+    } catch (err) {
       if (isAbortError(err)) throw err;
       return [];
     }
     const max = limit || 400;
     const items = ((tree && tree.tree) || [])
-      .filter((t) => t && t.type === 'blob')
-      .map((t) => t.path)
-      .filter((p) => !/(^|\/)(node_modules|\.git|dist|build|\.gradle|Pods|vendor)\//.test(p))
-      .filter((p) => TEXT_EXT.test(p) || /^\.github\/workflows\//.test(p))
+      .filter(function (t) { return t && t.type === 'blob'; })
+      .map(function (t) { return t.path; })
+      .filter(function (p) {
+        return !/(^|\/)(node_modules|\.git|dist|build|\.gradle|Pods|vendor)\//.test(p);
+      })
+      .filter(function (p) { return TEXT_EXT.test(p) || /^\.github\/workflows\//.test(p); })
       .sort();
     return items.slice(0, max);
   }
@@ -460,20 +494,22 @@ export class GitHub {
           signal: signal
         });
 
-        list.forEach((f) => this._shaCache.delete(String(f.path).replace(/^\/+/, '')));
+        list.forEach(function (f) { this._shaCache.delete(String(f.path).replace(/^\/+/, '')); }, this);
         this.invalidateTree();
 
         return {
           sha: commit.sha,
           url: 'https://github.com/' + this.owner + '/' + this.repo + '/commit/' + commit.sha,
-          files: list.map((f) => f.path),
+          files: list.map(function (f) { return f.path; }),
           mode: 'trees'
         };
       } catch (err) {
         lastError = err;
         if (isAbortError(err)) throw err;
-        const retriable = err && (err.status === 422 || err.status === 409 ||
-          err.status === 500 || err.status === 502 || err.status === 503);
+        const retriable = err && (
+          err.status === 422 || err.status === 409 ||
+          err.status === 500 || err.status === 502 || err.status === 503
+        );
         if (retriable && attempt < 3) { await sleep(450 * attempt); continue; }
         throw err;
       }
@@ -485,8 +521,8 @@ export class GitHub {
   /* entries: [{path, content}]; content === null → удаление файла */
   async commitEntries(entries, message, signal) {
     const list = (entries || [])
-      .filter((e) => e && e.path && (e.content === null || typeof e.content === 'string'))
-      .map((e) => ({ path: String(e.path).replace(/^\/+/, ''), content: e.content }));
+      .filter(function (e) { return e && e.path && (e.content === null || typeof e.content === 'string'); })
+      .map(function (e) { return { path: String(e.path).replace(/^\/+/, ''), content: e.content }; });
 
     if (!list.length) throw new GitHubError('Нечего коммитить: пустой список файлов', 400, null);
 
@@ -494,8 +530,8 @@ export class GitHub {
 
     /* пустой репозиторий: первый файл только через Contents API, иначе Trees API даёт 409 */
     if (!head) {
-      const creators = list.filter((f) => f.content !== null);
-      const deleters = list.filter((f) => f.content === null);
+      const creators = list.filter(function (f) { return f.content !== null; });
+      const deleters = list.filter(function (f) { return f.content === null; });
       if (!creators.length) throw new GitHubError('В пустом репозитории нечего удалять', 400, null);
 
       const first = creators[0];
@@ -551,7 +587,9 @@ export class GitHub {
     while (Date.now() - started < timeoutMs) {
       if (o.signal && o.signal.aborted) throw abortError();
       let run = null;
-      try { run = await this.findRunBySha(sha, o.signal); } catch (err) {
+      try {
+        run = await this.findRunBySha(sha, o.signal);
+      } catch (err) {
         if (isAbortError(err)) throw err;
         run = null;
       }
@@ -618,16 +656,16 @@ export class GitHub {
     if (!run || out.conclusion !== 'failure') return out;
 
     const jobs = await this.getJobs(run.id, o.signal);
-    const failed = jobs.filter((j) => j && j.conclusion === 'failure');
+    const failed = jobs.filter(function (j) { return j && j.conclusion === 'failure'; });
 
     for (let i = 0; i < failed.length && i < 3; i++) {
       const job = failed[i];
       const failedSteps = (job.steps || [])
-        .filter((s) => s && s.conclusion === 'failure')
-        .map((s) => s.name);
+        .filter(function (s) { return s && s.conclusion === 'failure'; })
+        .map(function (s) { return s.name; });
       const anns = await this.getAnnotations(job.id, o.signal);
       out.failedJobs.push({ id: job.id, name: job.name, steps: failedSteps, annotations: anns.length });
-      anns.forEach((a) => {
+      anns.forEach(function (a) {
         out.annotations.push({
           job: job.name,
           path: a.path || '',
@@ -644,10 +682,12 @@ export class GitHub {
       if (files.length) {
         out.source = 'log';
         const parts = [];
-        files.forEach((f) => {
+        files.forEach(function (f) {
           const name = String(f.name || '');
           const lines = String(f.text || '').split('\n');
-          const errLines = lines.filter((l) => /(error|failed|exception|cannot|not found|✕)/i.test(l));
+          const errLines = lines.filter(function (l) {
+            return /(error|failed|exception|cannot|not found|✕)/i.test(l);
+          });
           if (errLines.length) parts.push('### ' + name + '\n' + errLines.slice(-30).join('\n'));
         });
         out.text = parts.join('\n\n').slice(0, 12000);
@@ -655,10 +695,10 @@ export class GitHub {
     }
 
     if (!out.text) {
-      out.text = out.annotations.map((a) =>
-        '- ' + (a.path || '?') + (a.line ? ':' + a.line : '') +
-        ' — ' + (a.title ? a.title + ': ' : '') + a.message
-      ).join('\n').slice(0, 12000);
+      out.text = out.annotations.map(function (a) {
+        return '- ' + (a.path || '?') + (a.line ? ':' + a.line : '') +
+          ' — ' + (a.title ? a.title + ': ' : '') + a.message;
+      }).join('\n').slice(0, 12000);
     }
 
     return out;
