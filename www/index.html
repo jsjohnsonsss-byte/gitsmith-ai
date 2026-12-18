@@ -34,9 +34,15 @@
       <div class="stage" id="stage" hidden><span class="spinner"></span><span id="stage-text"></span></div>
       <div class="messages" id="messages"></div>
       <div class="composer">
-        <button class="mode-btn" id="btn-mode" type="button">
-          <span class="mode-btn__dot" id="mode-dot"></span><span id="lbl-mode">Эконом</span>
-        </button>
+        <div class="composer__top">
+          <button class="mode-btn" id="btn-mode" type="button">
+            <span class="mode-btn__dot"></span><span id="lbl-mode">Эконом</span>
+          </button>
+          <button class="attach-btn" id="btn-attach" type="button">
+            <span>+ Файлы</span><span class="attach-btn__n" id="lbl-attach-count" hidden>0</span>
+          </button>
+          <span class="est" id="lbl-estimate">≈ 0 ток.</span>
+        </div>
         <div class="composer__row">
           <textarea id="input" rows="1" placeholder="Задача: что сделать в проекте…" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="send"></textarea>
           <button class="send" id="btn-send" type="button" aria-label="Отправить">
@@ -47,7 +53,7 @@
           </button>
         </div>
         <div class="composer__hint">
-          <span id="lbl-tokens">0 / 0 токенов</span>
+          <span id="lbl-tokens">0 / 0</span>
           <span id="lbl-model" class="composer__model"></span>
         </div>
       </div>
@@ -56,7 +62,7 @@
     <section class="screen" id="screen-files">
       <div class="screen__head">
         <input class="input" id="file-search" placeholder="Фильтр по пути…" autocomplete="off" />
-        <button class="btn btn--icon" id="btn-refresh-tree" type="button" aria-label="Обновить дерево">
+        <button class="btn btn--icon" id="btn-refresh-tree" type="button" aria-label="Обновить">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
         </button>
       </div>
@@ -79,14 +85,33 @@
       <div class="scroll">
         <div class="card">
           <h2 class="card__title">Быстрый старт</h2>
-          <p class="muted">Мастер проведёт по пяти шагам: ключ ИИ, GitHub-репозиторий, память проекта, идея и первый рабочий скелет.</p>
+          <p class="muted">Мастер проведёт по пяти шагам с проверкой каждого действия через API.</p>
           <button class="btn btn--primary btn--block" id="btn-start-wizard" type="button">Открыть Мастер старта</button>
         </div>
 
         <div class="card">
+          <h2 class="card__title">Сеть и CORS</h2>
+          <div class="memory" id="net-status">—</div>
+          <input class="input" id="net-proxy" placeholder="CORS-прокси (шаблон с {url}) — только для PWA" autocomplete="off" />
+          <button class="btn btn--ghost btn--block" id="btn-save-net" type="button">Сохранить сетевые настройки</button>
+          <p class="muted">В APK запросы идут через нативный HTTP-слой в обход CORS. В браузере (PWA) провайдер может блокировать preflight — тогда укажи свой прокси.</p>
+        </div>
+
+        <div class="card">
           <h2 class="card__title">AI-провайдеры</h2>
-          <p class="muted">Единый OpenAI-совместимый протокол. Ключи не покидают устройство — запросы идут напрямую с телефона.</p>
           <div id="provider-list"></div>
+        </div>
+
+        <div class="card">
+          <h2 class="card__title">Защита и таймауты</h2>
+          <label class="lbl">Diff Guard, порог сокращения (%)</label>
+          <input class="input" id="guard-diff" type="number" min="10" max="90" inputmode="numeric" />
+          <label class="lbl">Таймаут ответа модели (сек)</label>
+          <input class="input" id="guard-timeout" type="number" min="30" max="300" inputmode="numeric" />
+          <label class="lbl">Повторы при сбоях 429/502/503</label>
+          <input class="input" id="guard-retries" type="number" min="0" max="5" inputmode="numeric" />
+          <label class="lbl lbl--row"><input type="checkbox" id="guard-autodiag" /> Авто-диагностика GitHub Actions после коммита</label>
+          <button class="btn btn--ghost btn--block" id="btn-save-guard" type="button">Сохранить</button>
         </div>
 
         <div class="card">
@@ -97,7 +122,6 @@
 
         <div class="card">
           <h2 class="card__title">Экспорт / импорт</h2>
-          <p class="muted">Один JSON-файл со всеми проектами, ключами и историей. Пароль включает AES-GCM 256.</p>
           <input class="input" id="export-password" type="password" placeholder="Пароль шифрования (необязательно)" autocomplete="new-password" />
           <div class="row">
             <button class="btn btn--primary" id="btn-export" type="button">Экспорт JSON</button>
@@ -109,14 +133,12 @@
         <div class="card">
           <h2 class="card__title">Память проекта</h2>
           <div class="memory" id="memory-status">—</div>
-          <div class="row">
-            <button class="btn btn--ghost" id="btn-memory-refresh" type="button">Перечитать память</button>
-          </div>
+          <button class="btn btn--ghost btn--block" id="btn-memory-refresh" type="button">Перечитать память</button>
         </div>
 
         <div class="card card--about">
-          <div class="mono">GitSmith AI v1.1.0</div>
-          <div class="muted">Autonomous dev assistant · GitHub REST v3 · Offline-first</div>
+          <div class="mono">GitSmith AI v1.2.0</div>
+          <div class="muted">XML-протокол · двухрежимный коммиттер · offline-first</div>
         </div>
       </div>
     </section>
@@ -125,7 +147,7 @@
       <div class="scroll">
         <div class="card">
           <h2 class="card__title">Мастер старта</h2>
-          <p class="muted">Пять шагов с реальной проверкой каждого действия через API. Занимает пару минут.</p>
+          <p class="muted">Пять шагов: ключ ИИ, репозиторий и права токена, память проекта, идея, первый коммит.</p>
           <button class="btn btn--primary btn--block" id="btn-start-project" type="button">Начать проект</button>
         </div>
 
@@ -141,11 +163,10 @@
             <input class="input" id="pf-branch" placeholder="branch (main)" value="main" />
             <input class="input" id="pf-token" type="password" placeholder="GitHub PAT" autocomplete="off" />
             <div class="row">
-              <button class="btn btn--primary" id="btn-project-save" type="submit">Сохранить профиль</button>
+              <button class="btn btn--primary" id="btn-project-save" type="submit">Сохранить</button>
               <button class="btn btn--ghost" id="btn-project-cancel" type="button">Очистить</button>
             </div>
           </form>
-          <p class="muted">Токен хранится локально и используется только для api.github.com.</p>
         </div>
 
         <div class="card">
@@ -181,6 +202,19 @@
   <div class="sheet__panel">
     <div class="sheet__head"><span>Провайдер</span><button class="icon-btn" id="btn-sheet-close" type="button" aria-label="Закрыть">✕</button></div>
     <div id="sheet-provider-list"></div>
+  </div>
+</div>
+
+<div class="sheet" id="sheet-files" hidden>
+  <div class="sheet__backdrop" data-close="1"></div>
+  <div class="sheet__panel sheet__panel--tall">
+    <div class="sheet__head"><span>Прикрепить файлы</span><button class="icon-btn" id="btn-files-close" type="button" aria-label="Закрыть">✕</button></div>
+    <input class="input" id="attach-search" placeholder="Поиск по пути…" autocomplete="off" />
+    <div class="attach-list" id="attach-list"></div>
+    <div class="sheet__foot">
+      <button class="btn btn--ghost" id="btn-attach-clear" type="button">Снять все</button>
+      <button class="btn btn--primary" id="btn-attach-done" type="button">Готово</button>
+    </div>
   </div>
 </div>
 
