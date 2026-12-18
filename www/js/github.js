@@ -1,8 +1,6 @@
 /* github.js — GitHub REST v3.
-   - UTF-8 base64 без потерь кириллицы
-   - двухрежимный коммиттер: пустой репозиторий → Contents API, ≥2 файла → атомарный Git Trees API
-   - диагностика Actions без ZIP: jobs → steps → check-run annotations
-*/
+   Двухрежимный коммиттер: пустой репозиторий → Contents API, ≥2 файла → атомарный Git Trees API.
+   Диагностика Actions: jobs → steps → check-run annotations (без ZIP и без CORS-редиректов). */
 
 import { universalFetch, base64ToBytes, unzipToText, abortError, isAbortError } from './net.js';
 
@@ -19,7 +17,9 @@ export function utf8ToBase64(text) {
   const bytes = new TextEncoder().encode(String(text == null ? '' : text));
   let bin = '';
   const CH = 0x8000;
-  for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  for (let i = 0; i < bytes.length; i += CH) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
   return btoa(bin);
 }
 
@@ -100,7 +100,10 @@ export class GitHub {
     if ((res.status === 403 || res.status === 429) && remaining === '0') {
       const resetSec = Number(res.headers.get('x-ratelimit-reset') || 0);
       const waitMs = Math.max(0, resetSec * 1000 - Date.now());
-      const err = new GitHubError('Лимит GitHub API исчерпан. Доступ примерно через ' + Math.max(1, Math.ceil(waitMs / 60000)) + ' мин.', 429, null);
+      const err = new GitHubError(
+        'Лимит GitHub API исчерпан. Доступ примерно через ' + Math.max(1, Math.ceil(waitMs / 60000)) + ' мин.',
+        429, null
+      );
       err.code = 'RATE_LIMIT';
       throw err;
     }
@@ -124,23 +127,23 @@ export class GitHub {
     return data;
   }
 
-  async getRepo(signal) { return this.api(this.base, { signal: signal }); }
-
   async whoami(signal) {
     try { return await this.api('/user', { signal: signal }); } catch (e) { return null; }
   }
 
-  /* ---------- проверка прав ---------- */
+  async getRepo(signal) { return this.api(this.base, { signal: signal }); }
+
+  /* ---------------- проверка прав ---------------- */
 
   async checkAccess(signal) {
     const out = {
       read: false, write: false, actionsRead: false, checksRead: false,
-      branchOk: false, empty: false, defaultBranch: null, notes: [], message: ''
+      branchOk: false, empty: false, workflows: false,
+      defaultBranch: null, notes: [], message: ''
     };
 
-    let repo = null;
     try {
-      repo = await this.api(this.base, { signal: signal });
+      const repo = await this.api(this.base, { signal: signal });
       out.read = true;
       out.defaultBranch = (repo && repo.default_branch) || null;
       if (repo && repo.permissions && repo.permissions.push) out.write = true;
@@ -183,11 +186,13 @@ export class GitHub {
       out.notes.push('GitHub Actions: ок');
     } catch (err) {
       if (isAbortError(err)) throw err;
-      out.actionsRead = false;
       out.notes.push('GitHub Actions: нет доступа — добавь Actions: Read-only');
     }
 
-    if (out.actionsRead) {
+    out.workflows = await this.hasWorkflows(signal);
+    out.notes.push(out.workflows ? 'workflow-файлы найдены' : 'workflow-файлов нет — опрос сборок отключён');
+
+    if (out.actionsRead && out.workflows) {
       try {
         const runs = await this.listRuns(signal, 5);
         const run = runs.filter((r) => r && r.conclusion === 'failure')[0] || runs[0];
@@ -224,7 +229,7 @@ export class GitHub {
     });
   }
 
-  /* ---------- чтение ---------- */
+  /* ---------------- чтение ---------------- */
 
   async tryHead(signal) {
     try {
@@ -239,7 +244,9 @@ export class GitHub {
 
   async getHead(signal) {
     const ref = await this.api(this.base + '/git/ref/heads/' + encodePath(this.branch), { signal: signal });
-    if (!ref || !ref.object || !ref.object.sha) throw new GitHubError('Ветка ' + this.branch + ' не найдена', 404, null);
+    if (!ref || !ref.object || !ref.object.sha) {
+      throw new GitHubError('Ветка ' + this.branch + ' не найдена', 404, null);
+    }
     const commit = await this.api(this.base + '/git/commits/' + ref.object.sha, { signal: signal });
     return { commitSha: ref.object.sha, treeSha: commit && commit.tree ? commit.tree.sha : null };
   }
@@ -253,7 +260,46 @@ export class GitHub {
     return data;
   }
 
-  invalidateTree() { this._treeCache = null; this._shaCache.clear(); }
+  invalidateTree() {
+    this._treeCache = null;
+    this._shaCache.clear();
+  }
+
+  async listAllPaths(signal, limit) {
+    let tree = null;
+    try { tree = await this.getTree(signal); } catch (err) {
+      if (isAbortError(err)) throw err;
+      return [];
+    }
+    const max = limit || 800;
+    return ((tree && tree.tree) || [])
+      .filter((t) => t && t.type === 'blob')
+      .map((t) => t.path)
+      .slice(0, max);
+  }
+
+  async hasWorkflows(signal) {
+    try {
+      const paths = await this.listAllPaths(signal, 800);
+      return paths.some((p) => /^\.github\/workflows\/.+\.ya?ml$/i.test(p));
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      return false;
+    }
+  }
+
+  async getWorkflowFiles(signal) {
+    const paths = await this.listAllPaths(signal, 800);
+    const wf = paths.filter((p) => /^\.github\/workflows\/.+\.ya?ml$/i.test(p)).slice(0, 2);
+    const out = [];
+    for (let i = 0; i < wf.length; i++) {
+      try {
+        const content = await this.getFileText(wf[i], signal);
+        out.push({ path: wf[i], content: String(content || '').slice(0, 6000) });
+      } catch (e) { /* пропускаем */ }
+    }
+    return out;
+  }
 
   async getFile(path, signal) {
     const clean = String(path || '').replace(/^\/+/, '');
@@ -300,15 +346,18 @@ export class GitHub {
 
   async getMemoryFiles(signal) {
     const out = { architecture: '', devlog: '', rules: '', missing: [] };
-    const targets = [['ARCHITECTURE.md', 'architecture'], ['DEVLOG.md', 'devlog'], ['.ai-rules.md', 'rules']];
+    const targets = [
+      ['ARCHITECTURE.md', 'architecture'],
+      ['DEVLOG.md', 'devlog'],
+      ['.ai-rules.md', 'rules']
+    ];
     for (let i = 0; i < targets.length; i++) {
       try {
         const f = await this.getFile(targets[i][0], signal);
         out[targets[i][1]] = f.content;
       } catch (err) {
         if (isAbortError(err)) throw err;
-        if (err && err.code === 'NOT_FOUND') out.missing.push(targets[i][0]);
-        else if (err && err.status === 404) out.missing.push(targets[i][0]);
+        if (err && (err.code === 'NOT_FOUND' || err.status === 404)) out.missing.push(targets[i][0]);
         else throw err;
       }
     }
@@ -326,14 +375,13 @@ export class GitHub {
       .filter((t) => t && t.type === 'blob')
       .map((t) => t.path)
       .filter((p) => !/(^|\/)(node_modules|\.git|dist|build|\.gradle|Pods|vendor)\//.test(p))
-      .filter((p) => TEXT_EXT.test(p))
+      .filter((p) => TEXT_EXT.test(p) || /^\.github\/workflows\//.test(p))
       .sort();
     return items.slice(0, max);
   }
 
-  /* ---------- запись ---------- */
+  /* ---------------- запись ---------------- */
 
-  /* Один файл через Contents API. Для пустого репозитория создаёт ветку. */
   async putContents(path, content, message, signal) {
     const clean = String(path || '').replace(/^\/+/, '');
     const sha = await this.getFileSha(clean, signal);
@@ -369,7 +417,6 @@ export class GitHub {
     };
   }
 
-  /* Атомарный коммит пачки файлов через Git Trees API. Требует непустого репозитория. */
   async commitViaTrees(list, message, signal) {
     let attempt = 0;
     let lastError = null;
@@ -425,7 +472,8 @@ export class GitHub {
       } catch (err) {
         lastError = err;
         if (isAbortError(err)) throw err;
-        const retriable = err && (err.status === 422 || err.status === 409 || err.status === 500 || err.status === 502 || err.status === 503);
+        const retriable = err && (err.status === 422 || err.status === 409 ||
+          err.status === 500 || err.status === 502 || err.status === 503);
         if (retriable && attempt < 3) { await sleep(450 * attempt); continue; }
         throw err;
       }
@@ -434,7 +482,7 @@ export class GitHub {
     throw lastError || new GitHubError('Не удалось создать коммит', 500, null);
   }
 
-  /* Публичный коммиттер. entries: [{path, content}] ; content === null → удаление. */
+  /* entries: [{path, content}]; content === null → удаление файла */
   async commitEntries(entries, message, signal) {
     const list = (entries || [])
       .filter((e) => e && e.path && (e.content === null || typeof e.content === 'string'))
@@ -444,7 +492,7 @@ export class GitHub {
 
     const head = await this.tryHead(signal);
 
-    /* Пустой репозиторий: первый файл только через Contents API — иначе Trees API даёт 409 */
+    /* пустой репозиторий: первый файл только через Contents API, иначе Trees API даёт 409 */
     if (!head) {
       const creators = list.filter((f) => f.content !== null);
       const deleters = list.filter((f) => f.content === null);
@@ -452,11 +500,10 @@ export class GitHub {
 
       const first = creators[0];
       const firstRes = await this.putContents(first.path, first.content, message, signal);
+      const rest = creators.slice(1).concat(deleters);
+      if (!rest.length) return firstRes;
 
-      const rest = creators.slice(1).concat([]);
-      if (!rest.length && !deleters.length) return firstRes;
-
-      const restRes = await this.commitViaTrees(rest.concat(deleters), message, signal);
+      const restRes = await this.commitViaTrees(rest, message, signal);
       return {
         sha: restRes.sha,
         url: restRes.url,
@@ -465,7 +512,6 @@ export class GitHub {
       };
     }
 
-    /* Один файл — дешевле через Contents API (нет лишних blob/tree запросов) */
     if (list.length === 1) {
       const only = list[0];
       if (only.content === null) return this.deleteContents(only.path, message, signal);
@@ -475,11 +521,13 @@ export class GitHub {
     return this.commitViaTrees(list, message, signal);
   }
 
-  /* ---------- GitHub Actions ---------- */
+  /* ---------------- GitHub Actions ---------------- */
 
   async listRuns(signal, perPage) {
     try {
-      const data = await this.api(this.base + '/actions/runs?per_page=' + (perPage || 10), { signal: signal, timeoutMs: 25000 });
+      const data = await this.api(this.base + '/actions/runs?per_page=' + (perPage || 10), {
+        signal: signal, timeoutMs: 25000
+      });
       return (data && data.workflow_runs) || [];
     } catch (err) {
       if (isAbortError(err)) throw err;
@@ -503,7 +551,10 @@ export class GitHub {
     while (Date.now() - started < timeoutMs) {
       if (o.signal && o.signal.aborted) throw abortError();
       let run = null;
-      try { run = await this.findRunBySha(sha, o.signal); } catch (err) { if (isAbortError(err)) throw err; run = null; }
+      try { run = await this.findRunBySha(sha, o.signal); } catch (err) {
+        if (isAbortError(err)) throw err;
+        run = null;
+      }
       if (run) {
         if (typeof o.onTick === 'function') o.onTick(run);
         if (run.status === 'completed') return run;
@@ -515,7 +566,9 @@ export class GitHub {
 
   async getJobs(runId, signal) {
     try {
-      const data = await this.api(this.base + '/actions/runs/' + runId + '/jobs?per_page=20', { signal: signal, timeoutMs: 25000 });
+      const data = await this.api(this.base + '/actions/runs/' + runId + '/jobs?per_page=20', {
+        signal: signal, timeoutMs: 25000
+      });
       return (data && data.jobs) || [];
     } catch (err) {
       if (isAbortError(err)) throw err;
@@ -525,7 +578,9 @@ export class GitHub {
 
   async getAnnotations(jobId, signal) {
     try {
-      const data = await this.api(this.base + '/check-runs/' + jobId + '/annotations?per_page=50', { signal: signal, timeoutMs: 25000 });
+      const data = await this.api(this.base + '/check-runs/' + jobId + '/annotations?per_page=50', {
+        signal: signal, timeoutMs: 25000
+      });
       return Array.isArray(data) ? data : [];
     } catch (err) {
       if (isAbortError(err)) throw err;
@@ -533,7 +588,6 @@ export class GitHub {
     }
   }
 
-  /* Резервный источник в APK: ZIP-лог run'а, распаковка через DecompressionStream */
   async getRunLogText(runId, signal) {
     try {
       const res = await this.raw('/repos/' + this.owner + '/' + this.repo + '/actions/runs/' + runId + '/logs', {
@@ -555,6 +609,7 @@ export class GitHub {
       conclusion: (run && (run.conclusion || run.status)) || 'unknown',
       name: run && (run.name || String(run.workflow_id)),
       htmlUrl: run && run.html_url,
+      runId: run && run.id,
       failedJobs: [],
       annotations: [],
       text: '',
@@ -567,7 +622,9 @@ export class GitHub {
 
     for (let i = 0; i < failed.length && i < 3; i++) {
       const job = failed[i];
-      const failedSteps = (job.steps || []).filter((s) => s && s.conclusion === 'failure').map((s) => s.name);
+      const failedSteps = (job.steps || [])
+        .filter((s) => s && s.conclusion === 'failure')
+        .map((s) => s.name);
       const anns = await this.getAnnotations(job.id, o.signal);
       out.failedJobs.push({ id: job.id, name: job.name, steps: failedSteps, annotations: anns.length });
       anns.forEach((a) => {
@@ -582,7 +639,6 @@ export class GitHub {
       });
     }
 
-    /* Логи как резерв: только если аннотаций нет (в APK нативный слой умеет взять байты) */
     if (!out.annotations.length) {
       const files = await this.getRunLogText(run.id, o.signal);
       if (files.length) {
@@ -590,7 +646,6 @@ export class GitHub {
         const parts = [];
         files.forEach((f) => {
           const name = String(f.name || '');
-          if (!/\.txt$/i.test(name) && !/\//.test(name)) return;
           const lines = String(f.text || '').split('\n');
           const errLines = lines.filter((l) => /(error|failed|exception|cannot|not found|✕)/i.test(l));
           if (errLines.length) parts.push('### ' + name + '\n' + errLines.slice(-30).join('\n'));
@@ -601,7 +656,8 @@ export class GitHub {
 
     if (!out.text) {
       out.text = out.annotations.map((a) =>
-        '- ' + (a.path || '?') + (a.line ? ':' + a.line : '') + ' — ' + (a.title ? a.title + ': ' : '') + a.message
+        '- ' + (a.path || '?') + (a.line ? ':' + a.line : '') +
+        ' — ' + (a.title ? a.title + ': ' : '') + a.message
       ).join('\n').slice(0, 12000);
     }
 
