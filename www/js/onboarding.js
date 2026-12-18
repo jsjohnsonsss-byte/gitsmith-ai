@@ -1,26 +1,22 @@
-/* onboarding.js — Мастер старта: 5 шагов с реальной проверкой действий */
+/* onboarding.js — Мастер старта: 5 шагов с реальной проверкой действий через API */
 
 import * as AI from './ai.js';
 import { GitHub } from './github.js';
 
-const RULES_MD = `# .ai-rules.md
-
-Правила работы ИИ-ассистента в этом репозитории. Читать перед любой задачей.
-
-## Обязательно
-1. Никогда не удаляй существующие функции, классы, экспорты и обработчики без прямого указания пользователя.
-2. Любая правка файла — полный итоговый файл целиком, без заглушек и «...».
-3. Перед правкой заполни <plan>: что меняешь, что нельзя удалять, какие связи затрагиваются.
-4. Не меняй публичные имена и сигнатуры модулей без необходимости.
-5. DEVLOG.md — одна строка на коммит по шаблону.
-6. ARCHITECTURE.md обновляй при изменении состава файлов.
-7. Стиль: vanilla JS ES6+, без внешних библиотек и сборщиков.
-
-## Запрещено
-- Приветствия и рассуждения вне XML-тегов.
-- Сокращение файла («остальное без изменений»).
-- Новые зависимости без согласия пользователя.
-`;
+const RULES_MD = '# .ai-rules.md\n\n' +
+  'Правила работы ИИ-ассистента в этом репозитории. Читать перед любой задачей.\n\n' +
+  '## Обязательно\n' +
+  '1. Никогда не удаляй существующие функции, классы, экспорты и обработчики без прямого указания пользователя.\n' +
+  '2. Любая правка файла — полный итоговый файл целиком, без заглушек и «...».\n' +
+  '3. Перед правкой заполни <plan>: что меняешь, что нельзя удалять, какие связи затрагиваются.\n' +
+  '4. Не меняй публичные имена и сигнатуры модулей без необходимости.\n' +
+  '5. DEVLOG.md — одна строка на коммит по шаблону.\n' +
+  '6. ARCHITECTURE.md обновляй при изменении состава файлов.\n' +
+  '7. Стиль: vanilla JS ES6+, без внешних библиотек и сборщиков.\n\n' +
+  '## Запрещено\n' +
+  '- Приветствия и рассуждения вне XML-тегов.\n' +
+  '- Сокращение файла («остальное без изменений»).\n' +
+  '- Новые зависимости без согласия пользователя.\n';
 
 const ARCH_HEADER = '# ARCHITECTURE\n\nКарта проекта для AI-ассистента. Обновляется при изменении состава файлов.\n\n## Файлы\n';
 const DEVLOG_HEADER = '# DEVLOG\n\nТехнический журнал. Формат записи:\n- YYYY-MM-DD | что изменено | deps: зависимости | status: ok/fail | bugs: список\n';
@@ -36,7 +32,9 @@ const STEPS = ['Ключ ИИ-шлюза', 'GitHub-репозиторий', 'П�
 
 function today() {
   const d = new Date();
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  return d.getFullYear() + '-' +
+    String(d.getMonth() + 1).padStart(2, '0') + '-' +
+    String(d.getDate()).padStart(2, '0');
 }
 
 function el(tag, cls, text) {
@@ -52,7 +50,10 @@ export class Onboarding {
     this.root = null;
     this.step = 1;
     this.busy = false;
-    this.check = { ai: null, aiError: '', gh: null, memory: null, questions: [], skeleton: null };
+    this.check = {
+      ai: null, aiError: '', gh: null, memory: null,
+      questions: [], skeleton: null
+    };
     this.data = {
       provider: 'openrouter', apiKey: '',
       owner: '', repo: '', branch: 'main', token: '', projectId: null,
@@ -60,8 +61,9 @@ export class Onboarding {
     };
   }
 
-  async open(step) {
+  open(step) {
     const settings = this.ui.getSettings();
+    if (!settings) return;
     const ob = settings.onboarding || {};
     this.step = Math.min(5, Math.max(1, Number(step) || Number(ob.step) || 1));
     this.data.idea = ob.idea || '';
@@ -84,6 +86,7 @@ export class Onboarding {
     }
 
     this.root = document.getElementById('wizard-root');
+    if (!this.root) return;
     this.render();
   }
 
@@ -95,6 +98,7 @@ export class Onboarding {
 
   persist() {
     const settings = this.ui.getSettings();
+    if (!settings) return;
     settings.onboarding = {
       done: !!settings.onboarding.done,
       step: this.step,
@@ -130,13 +134,11 @@ export class Onboarding {
 
     const dots = el('div', 'wiz__dots');
     for (let i = 1; i <= 5; i++) {
-      const d = el('span', 'wiz__dot' + (i < this.step ? ' is-done' : i === this.step ? ' is-now' : ''));
-      dots.appendChild(d);
+      dots.appendChild(el('span', 'wiz__dot' + (i < this.step ? ' is-done' : i === this.step ? ' is-now' : '')));
     }
     panel.appendChild(dots);
 
     const body = el('div', 'wiz__body');
-    body.id = 'wiz-body';
     this.renderStep(body);
     panel.appendChild(body);
 
@@ -194,7 +196,10 @@ export class Onboarding {
     box.appendChild(chips);
 
     const meta = AI.PROVIDERS[this.data.provider] || AI.PROVIDERS.openrouter;
-    box.appendChild(el('div', 'wiz__box', meta.hint + (meta.baseUrl ? '\nBase URL: ' + meta.baseUrl : '')));
+    box.appendChild(el('div', 'wiz__box',
+      meta.hint + '\n\nBase URL: ' + (meta.baseUrl || '—') +
+      '\nЭконом: ' + (meta.cheap || '—') +
+      '\nМастер: ' + (meta.pro || '—')));
 
     const input = el('input', 'input');
     input.type = 'password';
@@ -216,7 +221,7 @@ export class Onboarding {
     if (this.check.ai === true) box.appendChild(el('p', 'wiz__ok', 'Связь есть, модель ответила. Можно идти дальше.'));
     if (this.check.ai === false) box.appendChild(el('p', 'wiz__bad', this.check.aiError || 'Проверка не удалась'));
 
-    box.appendChild(el('p', 'muted', 'Ключ хранится только на устройстве. Запрос идёт напрямую к провайдеру.'));
+    box.appendChild(el('p', 'muted', 'Ключ хранится только на устройстве и вычищается из всех запросов к модели.'));
   }
 
   async testAI(btn) {
@@ -232,6 +237,7 @@ export class Onboarding {
       if (!settings.ai.providers[this.data.provider]) settings.ai.providers[this.data.provider] = {};
       settings.ai.providers[this.data.provider].apiKey = key;
       settings.ai.activeProvider = this.data.provider;
+      AI.applyPresets(settings);
       await this.ui.setSettings(settings);
 
       const cfg = AI.getActiveProvider(this.ui.getSettings());
@@ -285,7 +291,10 @@ export class Onboarding {
     branch.placeholder = 'ветка';
     branch.value = this.data.branch || 'main';
     branch.autocomplete = 'off';
-    branch.addEventListener('input', () => { this.data.branch = branch.value.trim() || 'main'; this.check.gh = null; });
+    branch.addEventListener('input', () => {
+      this.data.branch = branch.value.trim() || 'main';
+      this.check.gh = null;
+    });
     box.appendChild(branch);
 
     const token = el('input', 'input');
@@ -310,9 +319,12 @@ export class Onboarding {
     if (this.check.gh) {
       const gh = this.check.gh;
       const lines = [];
-      lines.push((gh.read ? '✔ чтение' : '✖ чтение') + '   ' + (gh.write ? '✔ запись' : '✖ запись') +
-        '   ' + (gh.actionsRead ? '✔ Actions' : '✖ Actions') +
-        (gh.checksRead ? '   ✔ Checks' : ''));
+      lines.push(
+        (gh.read ? '✔ чтение' : '✖ чтение') + '   ' +
+        (gh.write ? '✔ запись' : '✖ запись') + '   ' +
+        (gh.actionsRead ? '✔ Actions' : '✖ Actions') +
+        (gh.checksRead ? '   ✔ Checks' : '')
+      );
       lines.push(gh.message || '');
       (gh.notes || []).forEach((n) => lines.push('· ' + n));
       box.appendChild(el('div', 'wiz__box', lines.join('\n')));
@@ -328,7 +340,7 @@ export class Onboarding {
       owner: String(this.data.owner || '').trim(),
       repo: String(this.data.repo || '').trim(),
       branch: String(this.data.branch || 'main').trim() || 'main',
-      proxy: (settings.net && settings.net.proxyUrl) || ''
+      proxy: (settings && settings.net && settings.net.proxyUrl) || ''
     });
   }
 
@@ -344,9 +356,15 @@ export class Onboarding {
       const res = await gh.checkAccess();
       this.check.gh = res;
       if (res.read) await this.saveProject();
-      this.ui.toast(res.write ? 'Доступ на запись подтверждён' : (res.read ? 'Только чтение' : 'Нет доступа'), res.write ? 'ok' : 'err');
+      this.ui.toast(
+        res.write ? 'Доступ на запись подтверждён' : (res.read ? 'Только чтение' : 'Нет доступа'),
+        res.write ? 'ok' : 'err'
+      );
     } catch (err) {
-      this.check.gh = { read: false, write: false, actionsRead: false, notes: [err.message || String(err)], message: err.message || '' };
+      this.check.gh = {
+        read: false, write: false, actionsRead: false,
+        notes: [err.message || String(err)], message: err.message || ''
+      };
       this.ui.toast('Проверка не удалась: ' + err.message, 'err');
     } finally {
       this.busy = false;
@@ -382,7 +400,7 @@ export class Onboarding {
       if (me && me.login && !this.data.owner) this.data.owner = me.login;
       await gh.createRepo(name, false);
       this.ui.toast('Репозиторий создан', 'ok');
-      const res = await gh.checkAccess();
+      const res = await this.gh().checkAccess();
       this.check.gh = res;
       await this.saveProject();
     } catch (err) {
@@ -411,7 +429,8 @@ export class Onboarding {
     box.appendChild(btn);
 
     if (this.check.memory) {
-      box.appendChild(el('div', 'wiz__box', this.check.memory.map((x) => (x.ok ? '✔ ' : '✖ ') + x.path + ' — ' + x.note).join('\n')));
+      box.appendChild(el('div', 'wiz__box',
+        this.check.memory.map((x) => (x.ok ? '✔ ' : '✖ ') + x.path + ' — ' + x.note).join('\n')));
     }
 
     box.appendChild(el('p', 'muted', 'Существующие файлы не перезаписываются.'));
@@ -419,7 +438,10 @@ export class Onboarding {
 
   async initMemory(btn) {
     if (this.busy) return;
-    if (!this.check.gh || !this.check.gh.read) { this.ui.toast('Сначала проверь доступ к репозиторию', 'err'); return; }
+    if (!this.check.gh || !this.check.gh.read) {
+      this.ui.toast('Сначала проверь доступ к репозиторию', 'err');
+      return;
+    }
 
     this.busy = true;
     btn.disabled = true;
@@ -440,7 +462,9 @@ export class Onboarding {
         lines.push('', '## Связи', '', '- (заполняется по мере работы)');
         entries.push({ path: 'ARCHITECTURE.md', content: lines.join('\n') + '\n' });
         report.push({ path: 'ARCHITECTURE.md', ok: true, note: 'создан' });
-      } else report.push({ path: 'ARCHITECTURE.md', ok: true, note: 'уже есть' });
+      } else {
+        report.push({ path: 'ARCHITECTURE.md', ok: true, note: 'уже есть' });
+      }
 
       if (!mem.devlog) {
         entries.push({
@@ -448,12 +472,16 @@ export class Onboarding {
           content: DEVLOG_HEADER + '- ' + today() + ' | инициализация памяти проекта | deps: — | status: ok | bugs: —\n'
         });
         report.push({ path: 'DEVLOG.md', ok: true, note: 'создан' });
-      } else report.push({ path: 'DEVLOG.md', ok: true, note: 'уже есть' });
+      } else {
+        report.push({ path: 'DEVLOG.md', ok: true, note: 'уже есть' });
+      }
 
       if (!mem.rules) {
         entries.push({ path: '.ai-rules.md', content: RULES_MD });
         report.push({ path: '.ai-rules.md', ok: true, note: 'создан' });
-      } else report.push({ path: '.ai-rules.md', ok: true, note: 'уже есть' });
+      } else {
+        report.push({ path: '.ai-rules.md', ok: true, note: 'уже есть' });
+      }
 
       if (entries.length) {
         await gh.commitEntries(entries, 'chore(memory): инициализация ARCHITECTURE.md, DEVLOG.md, .ai-rules.md');
@@ -484,14 +512,15 @@ export class Onboarding {
     idea.addEventListener('input', () => { this.data.idea = idea.value; this.persist(); });
     box.appendChild(idea);
 
-    const gen = el('button', 'btn btn--ghost btn--block', this.check.questions.length ? 'Перегенерировать вопросы' : 'Сгенерировать вопросы по идее');
+    const gen = el('button', 'btn btn--ghost btn--block',
+      this.check.questions.length ? 'Перегенерировать вопросы' : 'Сгенерировать вопросы по идее');
     gen.type = 'button';
     gen.addEventListener('click', () => this.genQuestions(gen));
     box.appendChild(gen);
 
     this.check.questions.forEach((q) => {
-      const box2 = el('div', 'wiz__box');
-      box2.appendChild(el('b', null, q.question));
+      const card = el('div', 'wiz__box');
+      card.appendChild(el('b', null, q.question));
       const opts = el('div');
       (q.options || []).forEach((o) => {
         const b = el('button', 'opt' + (this.data.answers[q.id] === o ? ' is-on' : ''), o);
@@ -503,14 +532,14 @@ export class Onboarding {
         });
         opts.appendChild(b);
       });
-      box2.appendChild(opts);
+      card.appendChild(opts);
 
       const inp = el('input', 'input');
       inp.placeholder = 'свой вариант';
       inp.value = this.data.answers[q.id] || '';
       inp.addEventListener('input', () => { this.data.answers[q.id] = inp.value; this.persist(); });
-      box2.appendChild(inp);
-      box.appendChild(box2);
+      card.appendChild(inp);
+      box.appendChild(card);
     });
   }
 
@@ -555,7 +584,6 @@ export class Onboarding {
     box.appendChild(gen);
 
     const sk = this.check.skeleton;
-
     if (sk && sk.files && sk.files.length) {
       const listBox = el('div', 'wiz__box');
       listBox.appendChild(el('b', null, sk.summary || ''));
@@ -570,7 +598,8 @@ export class Onboarding {
         box.appendChild(push);
       }
       if (sk.pushed) {
-        box.appendChild(el('p', 'wiz__ok', 'Коммит создан: ' + String(sk.commit || '').slice(0, 7) + '. Можно работать в чате.'));
+        box.appendChild(el('p', 'wiz__ok',
+          'Коммит создан: ' + String(sk.commit || '').slice(0, 7) + '. Можно работать в чате.'));
       }
     }
   }
@@ -602,7 +631,11 @@ export class Onboarding {
       const out = res.output;
       this.check.skeleton = {
         summary: out.summary,
-        files: out.files.map((f) => ({ path: f.path, lines: f.content.split('\n').length, content: f.content })),
+        files: out.files.map((f) => ({
+          path: f.path,
+          lines: f.content.split('\n').length,
+          content: f.content
+        })),
         architecture: out.architecture,
         devlog: out.devlog,
         truncated: out.truncated,
@@ -638,7 +671,10 @@ export class Onboarding {
       if (sk.devlog) {
         let devlog = '';
         try { devlog = await gh.getFileText('DEVLOG.md'); } catch (e) { devlog = DEVLOG_HEADER; }
-        entries.push({ path: 'DEVLOG.md', content: String(devlog || DEVLOG_HEADER).replace(/\s+$/, '') + '\n' + sk.devlog + '\n' });
+        entries.push({
+          path: 'DEVLOG.md',
+          content: String(devlog || DEVLOG_HEADER).replace(/\s+$/, '') + '\n' + sk.devlog + '\n'
+        });
       }
 
       const commit = await gh.commitEntries(entries, 'feat: скелет MVP (' + entries.length + ' файлов)');
@@ -665,7 +701,10 @@ export class Onboarding {
 
   next() {
     if (this.busy) return;
-    if (this.step === 1 && this.check.ai !== true) { this.ui.toast('Сначала проверь связь с провайдером', 'err'); return; }
+    if (this.step === 1 && this.check.ai !== true) {
+      this.ui.toast('Сначала проверь связь с провайдером', 'err');
+      return;
+    }
     if (this.step === 2 && (!this.check.gh || !this.check.gh.read || !this.check.gh.write)) {
       this.ui.toast('Нужны подтверждённые чтение и запись', 'err');
       return;
