@@ -50,7 +50,7 @@ export const PROVIDERS = {
     cheap: '',
     pro: '',
     router: '',
-    hint: 'Любой OpenAI-совместимый сервер: vLLM, Ollama, LM Studio, корпоративный шлюз.'
+    hint: 'Любой OpenAI-совместимый сервер: vLLM, Ollama, LM Studio, AITUNNEL, корпоративный шлюз.'
   }
 };
 
@@ -73,7 +73,7 @@ export function presetFor(id) {
 /* Заполняет пустые и устаревшие поля пресетами. Ключи и ручные правки не трогает. */
 export function applyPresets(settings) {
   if (!settings || !settings.ai || !settings.ai.providers) return settings;
-  PROVIDER_IDS.forEach((id) => {
+  PROVIDER_IDS.forEach(function (id) {
     const meta = PROVIDERS[id];
     const conf = settings.ai.providers[id];
     if (!conf || !meta) return;
@@ -132,10 +132,9 @@ export function redactSecrets(text) {
 }
 
 function redactMessages(list) {
-  return (list || []).map((m) => ({
-    role: m.role,
-    content: redactSecrets(m.content)
-  }));
+  return (list || []).map(function (m) {
+    return { role: m.role, content: redactSecrets(m.content) };
+  });
 }
 
 /* ---------------- оценка токенов ---------------- */
@@ -154,7 +153,7 @@ export function estimateTokens(text) {
 
 /* ---------------- транспорт ---------------- */
 
-function sleep(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, Math.max(0, ms)); }); }
 
 function backoff(attempt) {
   const exp = Math.min(14000, 900 * Math.pow(2, Math.max(0, attempt - 1)));
@@ -261,9 +260,17 @@ async function once(o, timeoutMs) {
 
   const msg = choice.message || {};
   let text = typeof msg.content === 'string' ? msg.content : '';
+
   if (!text && Array.isArray(msg.content)) {
-    text = msg.content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('');
+    text = msg.content.map(function (p) { return (p && typeof p.text === 'string' ? p.text : ''); }).join('');
   }
+
+  /* reasoning-модели могут вернуть ответ в reasoning_content, оставив content пустым */
+  if (!text && typeof msg.reasoning_content === 'string') text = msg.reasoning_content;
+  if (!text && choice.delta && typeof choice.delta.reasoning_content === 'string') {
+    text = choice.delta.reasoning_content;
+  }
+
   if (!text) throw new Error('Модель вернула пустой текст');
 
   const usage = data.usage || {};
@@ -404,8 +411,8 @@ export function parseModelOutput(rawText) {
   const planRaw = tagText(text, 'plan');
   if (planRaw) {
     out.plan = planRaw.split('\n')
-      .map((l) => l.replace(/^\s*[-*\d.)]+\s*/, '').trim())
-      .filter((l) => l.length > 1)
+      .map(function (l) { return l.replace(/^\s*[-*\d.)]+\s*/, '').trim(); })
+      .filter(function (l) { return l.length > 1; })
       .slice(0, 14);
   }
 
@@ -443,12 +450,13 @@ export function parseModelOutput(rawText) {
   out.devlog = tagText(text, 'devlog').replace(/\r\n/g, '\n').trim();
 
   if (!out.summary) {
-    const firstLine = text.split('\n').map((l) => l.trim()).filter((l) => l && l.charAt(0) !== '<')[0] || '';
+    const firstLine = text.split('\n').map(function (l) { return l.trim(); })
+      .filter(function (l) { return l && l.charAt(0) !== '<'; })[0] || '';
     out.summary = firstLine.slice(0, 240) ||
       (out.files.length ? 'Готово: обновлено файлов ' + out.files.length : 'Готово.');
   }
 
-  out.truncated = out.files.some((f) => f.incomplete);
+  out.truncated = out.files.some(function (f) { return f.incomplete; });
   return out;
 }
 
@@ -533,7 +541,7 @@ function pathsFromArchitecture(arch) {
   const m = String(arch || '').match(/[\w./@-]+\.(?:js|mjs|cjs|ts|tsx|jsx|json|md|css|scss|html|vue|svelte|py|rb|go|rs|java|kt|gradle|php|cs|cpp|c|h|swift|dart|sql|yml|yaml|toml|sh)\b/g) || [];
   const seen = Object.create(null);
   const out = [];
-  m.forEach((p) => {
+  m.forEach(function (p) {
     const c = p.replace(/^\.\//, '');
     if (!seen[c]) { seen[c] = 1; out.push(c); }
   });
@@ -543,19 +551,19 @@ function pathsFromArchitecture(arch) {
 export function heuristicPick(task, arch, limit) {
   const files = pathsFromArchitecture(arch);
   if (!files.length) return [];
-  const words = String(task || '').toLowerCase().split(/[^a-zа-я0-9_]+/i).filter((w) => w.length > 2);
-  const scored = files.map((path) => {
+  const words = String(task || '').toLowerCase().split(/[^a-zа-я0-9_]+/i).filter(function (w) { return w.length > 2; });
+  const scored = files.map(function (path) {
     const low = path.toLowerCase();
     let s = 0;
-    words.forEach((w) => { if (low.indexOf(w) >= 0) s += 4; });
+    words.forEach(function (w) { if (low.indexOf(w) >= 0) s += 4; });
     const base = low.split('/').pop() || '';
-    words.forEach((w) => { if (base.indexOf(w) === 0) s += 3; });
+    words.forEach(function (w) { if (base.indexOf(w) === 0) s += 3; });
     if (/^(src|js|lib|www|app)\//.test(low)) s += 1;
     if (/index\.(js|html)$/.test(low)) s += 1;
     return { path: path, s: s };
   });
-  scored.sort((a, b) => b.s - a.s);
-  const best = scored.filter((x) => x.s > 0).slice(0, limit).map((x) => x.path);
+  scored.sort(function (a, b) { return b.s - a.s; });
+  const best = scored.filter(function (x) { return x.s > 0; }).slice(0, limit).map(function (x) { return x.path; });
   return best.length ? best : files.slice(0, Math.min(limit, files.length));
 }
 
@@ -563,10 +571,10 @@ function sanitizePaths(list, arch, limit) {
   const max = limit || 3;
   const known = pathsFromArchitecture(arch);
   const knownSet = Object.create(null);
-  known.forEach((p) => { knownSet[p] = 1; });
+  known.forEach(function (p) { knownSet[p] = 1; });
   const seen = Object.create(null);
   const out = [];
-  (list || []).forEach((raw) => {
+  (list || []).forEach(function (raw) {
     if (!raw) return;
     const clean = String(raw).trim()
       .replace(/^[-*\d.)\s]+/, '')
@@ -633,7 +641,7 @@ function buildPayload(o) {
   const files = o.files || [];
   if (files.length) {
     parts.push('СОДЕРЖИМОЕ ВЫБРАННЫХ ФАЙЛОВ:\n' +
-      files.map((f) => '--- FILE: ' + f.path + ' ---\n' + f.content).join('\n\n'));
+      files.map(function (f) { return '--- FILE: ' + f.path + ' ---\n' + f.content; }).join('\n\n'));
   } else {
     parts.push('СОДЕРЖИМОЕ ФАЙЛОВ: не загружено. Если правки невозможны — не добавляй <file>, объясни в <summary>.');
   }
@@ -707,8 +715,8 @@ export async function generateSkeleton(options) {
   const cfg = getActiveProvider(o.settings);
   const answers = o.answers && typeof o.answers === 'object' ? o.answers : {};
   const answerLines = Object.keys(answers)
-    .filter((k) => answers[k])
-    .map((k) => k + ': ' + answers[k])
+    .filter(function (k) { return answers[k]; })
+    .map(function (k) { return k + ': ' + answers[k]; })
     .join('\n');
 
   const res = await completeWithContinuation({
@@ -762,16 +770,18 @@ export async function generateInterviewQuestions(options) {
   });
 
   const out = [];
-  String(res.text).split('\n').forEach((line) => {
+  String(res.text).split('\n').forEach(function (line) {
     const raw = line.trim();
     if (!raw || raw.indexOf('|') < 0) return;
     const parts = raw.split('|');
     const question = parts[0].replace(/^\s*[-*\d.)]+\s*/, '').trim();
     const options2 = String(parts.slice(1).join('|')).split(';')
-      .map((s) => s.trim())
+      .map(function (s) { return s.trim(); })
       .filter(Boolean)
       .slice(0, 5);
-    if (question && options2.length) out.push({ id: 'q' + out.length, question: question.slice(0, 90), options: options2 });
+    if (question && options2.length) {
+      out.push({ id: 'q' + out.length, question: question.slice(0, 90), options: options2 });
+    }
   });
 
   return { questions: out.slice(0, 4), usage: res.usage };
@@ -784,11 +794,14 @@ export async function pingProvider(cfg) {
     providerId: cfg.id,
     proxy: cfg.proxy,
     model: cfg.cheapModel || cfg.model || cfg.routerModel,
-    messages: [{ role: 'user', content: 'ping' }],
-    maxTokens: 5,
+    messages: [
+      { role: 'system', content: 'Reply with the single word: pong' },
+      { role: 'user', content: 'ping' }
+    ],
+    maxTokens: 150,
     temperature: 0,
-    timeoutMs: 45000,
+    timeoutMs: 60000,
     retries: 1
   });
-  return { text: res.text, usage: res.usage };
+  return { text: String(res.text || 'pong'), usage: res.usage };
 }
