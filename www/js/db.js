@@ -1,12 +1,12 @@
-/* db.js — IndexedDB (основное) + localStorage (зеркало) + AES-GCM экспорт + снапшоты коммитов */
+/* db.js — IndexedDB + localStorage-зеркало + AES-GCM бэкап + снапшоты для отката */
 
 const DB_NAME = 'gitsmith-ai';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORES = ['kv', 'projects', 'chats', 'drafts', 'snapshots'];
 const LS_SETTINGS = 'gs.settings.v1';
 const LS_PROJECTS = 'gs.projects.v1';
-const CHAT_LIMIT = 80;
-const SNAP_LIMIT = 40;
+const CHAT_LIMIT = 400;
+const SNAP_LIMIT = 50;
 
 export const DEFAULT_SETTINGS = {
   ai: {
@@ -20,15 +20,16 @@ export const DEFAULT_SETTINGS = {
       custom: { apiKey: '', baseUrl: '', modelCheap: '', modelPro: '', modelRouter: '' }
     }
   },
-  tokens: { session: { input: 0, output: 0 }, total: { input: 0, output: 0 } },
-  ui: { activeProjectId: null, maxFiles: 3, maxFileChars: 14000, maxTreeFiles: 400 },
+  net: { proxyUrl: '' },
   guard: { diffPercent: 30, timeoutMs: 180000, retries: 2, autoDiagnose: true },
+  ui: { activeProjectId: null, maxFiles: 3, maxFileChars: 14000, maxTreeFiles: 400, attachMax: 4 },
+  tokens: { session: { input: 0, output: 0 }, total: { input: 0, output: 0 } },
   onboarding: { done: false, step: 1, idea: '', answers: {}, questions: [] }
 };
 
 let dbPromise = null;
-const te = new TextEncoder();
-const td = new TextDecoder();
+const TE = new TextEncoder();
+const TD = new TextDecoder();
 
 function openDB() {
   if (dbPromise) return dbPromise;
@@ -48,9 +49,9 @@ function openDB() {
 async function idbGet(store, key) {
   const db = await openDB();
   return new Promise((res, rej) => {
-    const req = db.transaction(store, 'readonly').objectStore(store).get(key);
-    req.onsuccess = () => res(req.result);
-    req.onerror = () => rej(req.error);
+    const r = db.transaction(store, 'readonly').objectStore(store).get(key);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
   });
 }
 
@@ -78,9 +79,9 @@ async function idbDel(store, key) {
 async function idbAll(store) {
   const db = await openDB();
   return new Promise((res, rej) => {
-    const req = db.transaction(store, 'readonly').objectStore(store).getAll();
-    req.onsuccess = () => res(req.result || []);
-    req.onerror = () => rej(req.error);
+    const r = db.transaction(store, 'readonly').objectStore(store).getAll();
+    r.onsuccess = () => res(r.result || []);
+    r.onerror = () => rej(r.error);
   });
 }
 
@@ -102,15 +103,19 @@ export function normalizeSettings(raw) {
   const merged = deepMerge(base, raw || {});
   if (merged.ai.mode !== 'pro') merged.ai.mode = 'cheap';
   if (!isPlain(merged.ai.providers)) merged.ai.providers = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.ai.providers));
+  if (!isPlain(merged.net)) merged.net = { proxyUrl: '' };
   if (!isPlain(merged.guard)) merged.guard = Object.assign({}, DEFAULT_SETTINGS.guard);
   if (!isPlain(merged.onboarding)) merged.onboarding = Object.assign({}, DEFAULT_SETTINGS.onboarding);
+  if (!isPlain(merged.ui)) merged.ui = Object.assign({}, DEFAULT_SETTINGS.ui);
   return merged;
 }
 
 export async function loadSettings() {
   let raw = null;
   try { raw = await idbGet('kv', 'settings'); } catch (e) { raw = null; }
-  if (!raw) { try { raw = JSON.parse(localStorage.getItem(LS_SETTINGS) || 'null'); } catch (e) { raw = null; } }
+  if (!raw) {
+    try { raw = JSON.parse(localStorage.getItem(LS_SETTINGS) || 'null'); } catch (e) { raw = null; }
+  }
   return normalizeSettings(raw);
 }
 
@@ -149,6 +154,8 @@ export async function saveProject(project) {
 export async function deleteProject(id) {
   try { await idbDel('projects', id); } catch (e) { /* ignore */ }
   try { await idbDel('chats', id); } catch (e) { /* ignore */ }
+  const snaps = await listSnapshots(id);
+  for (let i = 0; i < snaps.length; i++) { try { await idbDel('snapshots', snaps[i].id); } catch (e) { /* ignore */ } }
   try {
     const all = (await getProjects()).filter((p) => p.id !== id);
     localStorage.setItem(LS_PROJECTS, JSON.stringify(all));
@@ -170,11 +177,6 @@ export async function saveChat(projectId, messages) {
   try { await idbPut('chats', projectId, trimmed); return true; } catch (e) { return false; }
 }
 
-export async function clearChat(projectId) {
-  if (!projectId) return false;
-  try { await idbDel('chats', projectId); return true; } catch (e) { return false; }
-}
-
 export async function saveDraft(projectId, text) {
   if (!projectId) return false;
   try { await idbPut('drafts', projectId, String(text || '')); return true; } catch (e) { return false; }
@@ -188,8 +190,6 @@ export async function getDraft(projectId) {
   } catch (e) { return ''; }
 }
 
-/* ---------- снапшоты для отката ---------- */
-
 export async function saveSnapshot(projectId, snapshot) {
   const snap = Object.assign({}, snapshot);
   if (!snap.id) snap.id = 's_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -197,13 +197,14 @@ export async function saveSnapshot(projectId, snapshot) {
   snap.createdAt = snap.createdAt || Date.now();
   try {
     await idbPut('snapshots', snap.id, snap);
-    const all = (await idbAll('snapshots')).filter((s) => s && s.projectId === projectId)
+    const all = (await idbAll('snapshots'))
+      .filter((s) => s && s.projectId === projectId)
       .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     while (all.length > SNAP_LIMIT) {
       const old = all.shift();
       try { await idbDel('snapshots', old.id); } catch (e) { /* ignore */ }
     }
-  } catch (e) { /* снапшот не критичен для работы */ }
+  } catch (e) { /* снапшот не критичен */ }
   return snap;
 }
 
@@ -215,15 +216,11 @@ export async function getSnapshot(id) {
 export async function listSnapshots(projectId) {
   try {
     const all = await idbAll('snapshots');
-    return (all || []).filter((s) => s && s.projectId === projectId).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return (all || [])
+      .filter((s) => s && s.projectId === projectId)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   } catch (e) { return []; }
 }
-
-export async function deleteSnapshot(id) {
-  try { await idbDel('snapshots', id); return true; } catch (e) { return false; }
-}
-
-/* ---------- Web Crypto ---------- */
 
 function bytesToBase64(buf) {
   const bytes = new Uint8Array(buf);
@@ -240,11 +237,19 @@ function base64ToBytes(b64) {
   return out;
 }
 
-function cryptoOk() { return !!(window.crypto && window.crypto.subtle && window.crypto.getRandomValues); }
+function cryptoOk() {
+  return !!(window.crypto && window.crypto.subtle && window.crypto.getRandomValues);
+}
 
 async function deriveKey(password, salt) {
-  const base = await crypto.subtle.importKey('raw', te.encode(String(password)), { name: 'PBKDF2' }, false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const base = await crypto.subtle.importKey('raw', TE.encode(String(password)), { name: 'PBKDF2' }, false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt, iterations: 150000, hash: 'SHA-256' },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
 }
 
 export async function encryptJSON(obj, password) {
@@ -252,7 +257,7 @@ export async function encryptJSON(obj, password) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(password, salt);
-  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, te.encode(JSON.stringify(obj)));
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, TE.encode(JSON.stringify(obj)));
   return { salt: bytesToBase64(salt), iv: bytesToBase64(iv), data: bytesToBase64(cipher) };
 }
 
@@ -263,27 +268,34 @@ export async function decryptJSON(doc, password) {
   let plain;
   try {
     plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(doc.iv) }, key, base64ToBytes(doc.data));
-  } catch (e) { throw new Error('Неверный пароль или повреждённый файл'); }
-  return JSON.parse(td.decode(plain));
+  } catch (e) {
+    throw new Error('Неверный пароль или повреждённый файл');
+  }
+  return JSON.parse(TD.decode(plain));
 }
 
 export async function exportAll(password) {
   const settings = await loadSettings();
   const projects = await getProjects();
   const chats = {};
-  for (let i = 0; i < projects.length; i++) chats[projects[i].id] = await getChat(projects[i].id);
   const snapshots = [];
   for (let i = 0; i < projects.length; i++) {
-    const list = await listSnapshots(projects[i].id);
-    list.slice(0, 10).forEach((s) => snapshots.push(s));
+    const p = projects[i];
+    chats[p.id] = await getChat(p.id);
+    const snaps = await listSnapshots(p.id);
+    snaps.slice(0, 12).forEach((s) => snapshots.push(s));
   }
-  const payload = { app: 'gitsmith-ai', schema: 2, exportedAt: new Date().toISOString(), settings, projects, chats, snapshots };
+  const payload = {
+    app: 'gitsmith-ai', schema: 3, exportedAt: new Date().toISOString(),
+    settings, projects, chats, snapshots
+  };
   const pwd = String(password || '').trim();
-  if (!pwd) return { app: 'gitsmith-ai', schema: 2, encrypted: false, exportedAt: payload.exportedAt, payload };
+  if (!pwd) return { app: 'gitsmith-ai', schema: 3, encrypted: false, exportedAt: payload.exportedAt, payload: payload };
   const box = await encryptJSON(payload, pwd);
   return {
-    app: 'gitsmith-ai', schema: 2, encrypted: true, kdf: 'PBKDF2-SHA256-150000',
-    cipher: 'AES-GCM-256', exportedAt: payload.exportedAt,
+    app: 'gitsmith-ai', schema: 3, encrypted: true,
+    kdf: 'PBKDF2-SHA256-150000', cipher: 'AES-GCM-256',
+    exportedAt: payload.exportedAt,
     salt: box.salt, iv: box.iv, data: box.data
   };
 }
@@ -295,23 +307,29 @@ export async function importAll(doc, password) {
     const pwd = String(password || '').trim();
     if (!pwd) throw new Error('Файл зашифрован — введи пароль');
     payload = await decryptJSON(doc, pwd);
-  } else payload = doc.payload || doc;
+  } else {
+    payload = doc.payload || doc;
+  }
   if (!payload || typeof payload !== 'object') throw new Error('В файле нет данных приложения');
 
   await saveSettings(normalizeSettings(payload.settings || {}));
+
   const projects = Array.isArray(payload.projects) ? payload.projects : [];
   for (let i = 0; i < projects.length; i++) {
     const p = projects[i];
     if (p && p.owner && p.repo) await saveProject(p);
   }
+
   const chats = payload.chats && typeof payload.chats === 'object' ? payload.chats : {};
   const keys = Object.keys(chats);
   for (let i = 0; i < keys.length; i++) await saveChat(keys[i], Array.isArray(chats[keys[i]]) ? chats[keys[i]] : []);
+
   const snaps = Array.isArray(payload.snapshots) ? payload.snapshots : [];
   for (let i = 0; i < snaps.length; i++) {
     if (snaps[i] && snaps[i].id && snaps[i].projectId) {
       try { await idbPut('snapshots', snaps[i].id, snaps[i]); } catch (e) { /* ignore */ }
     }
   }
+
   return { projects: projects.length, chats: keys.length, snapshots: snaps.length };
 }
