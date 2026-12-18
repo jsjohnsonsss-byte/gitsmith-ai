@@ -1,17 +1,14 @@
 {
   "name": "gitsmith-ai",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "private": true,
   "description": "GitSmith AI — autonomous AI dev assistant with direct GitHub API control (Android APK + PWA)",
-  "author": "GitSmith",
   "license": "MIT",
   "scripts": {
     "serve": "npx --yes http-server www -p 5173 -c-1",
     "android:add": "cap add android",
     "android:sync": "cap sync android",
-    "android:open": "cap open android",
-    "android:apk": "cd android && ./gradlew assembleDebug",
-    "android:release": "cd android && ./gradlew assembleRelease"
+    "android:apk": "cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
@@ -20,7 +17,5 @@
   "devDependencies": {
     "@capacitor/cli": "^6.2.0"
   },
-  "engines": {
-    "node": ">=18"
-  }
+  "engines": { "node": ">=18" }
 }
