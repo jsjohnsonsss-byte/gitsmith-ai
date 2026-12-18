@@ -1,38 +1,92 @@
 /* ai.js — OpenAI-совместимый шлюз.
-   Протокол ответа — XML-теги верхнего уровня: внутри <file> код лежит как есть,
-   без экранирования кавычек и переносов строк. JSON не используется для кода вообще.
-*/
+   Протокол ответа: XML-теги верхнего уровня (<plan>,<summary>,<file path>,<architecture>,<devlog>).
+   Security Guard: все исходящие сообщения проходят через redactSecrets() в единой точке. */
 
-import { universalFetch, isAbortError, abortError } from './net.js';
+import { universalFetch, isAbortError } from './net.js';
+
+/* ---------------- пресеты платформ ---------------- */
 
 export const PROVIDERS = {
   polza: {
-    id: 'polza', name: 'Polza AI', baseUrl: 'https://polza.ai/api/v1',
-    cheap: 'deepseek/deepseek-chat', pro: 'anthropic/claude-sonnet-4.5', router: 'deepseek/deepseek-chat',
+    id: 'polza',
+    name: 'Polza AI',
+    baseUrl: 'https://api.polza.ai/api/v1',
+    cheap: 'deepseek/deepseek-chat',
+    pro: 'anthropic/claude-sonnet-4.5',
+    router: 'deepseek/deepseek-chat',
     hint: 'polza.ai → Профиль → API-ключи. Оплата картой РФ, один ключ на десятки моделей.'
   },
   proxyapi: {
-    id: 'proxyapi', name: 'ProxyAPI', baseUrl: 'https://api.proxyapi.ru/openai/v1',
-    cheap: 'gpt-4o-mini', pro: 'gpt-4.1', router: 'gpt-4o-mini',
+    id: 'proxyapi',
+    name: 'ProxyAPI',
+    baseUrl: 'https://api.proxyapi.ru/openai/v1',
+    cheap: 'gpt-4o-mini',
+    pro: 'gpt-4.1',
+    router: 'gpt-4o-mini',
     hint: 'proxyapi.ru → Ключи API. OpenAI и Anthropic с рублёвой оплатой.'
   },
   openrouter: {
-    id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1',
-    cheap: 'deepseek/deepseek-chat', pro: 'anthropic/claude-sonnet-4.5', router: 'google/gemini-2.5-flash',
+    id: 'openrouter',
+    name: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    cheap: 'deepseek/deepseek-chat',
+    pro: 'anthropic/claude-sonnet-4.5',
+    router: 'google/gemini-2.5-flash',
     hint: 'openrouter.ai → Keys → Create Key. Есть бесплатные модели для проверки.'
   },
   google: {
-    id: 'google', name: 'Google AI Studio', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    cheap: 'gemini-2.5-flash', pro: 'gemini-2.5-pro', router: 'gemini-2.5-flash',
+    id: 'google',
+    name: 'Google AI Studio',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    cheap: 'gemini-2.5-flash',
+    pro: 'gemini-2.5-pro',
+    router: 'gemini-2.5-flash',
     hint: 'aistudio.google.com → Get API key. Бесплатный лимит, OpenAI-совместимый эндпоинт.'
   },
   custom: {
-    id: 'custom', name: 'Custom URL', baseUrl: '', cheap: '', pro: '', router: '',
+    id: 'custom',
+    name: 'Custom URL',
+    baseUrl: '',
+    cheap: '',
+    pro: '',
+    router: '',
     hint: 'Любой OpenAI-совместимый сервер: vLLM, Ollama, LM Studio, корпоративный шлюз.'
   }
 };
 
 export const PROVIDER_IDS = ['polza', 'proxyapi', 'openrouter', 'google', 'custom'];
+
+/* устаревшие адреса, которые надо перезаписать пресетами */
+const LEGACY_BASE = ['https://polza.ai/api/v1', 'https://api.polza.ai/v1'];
+
+export function presetFor(id) {
+  const meta = PROVIDERS[id];
+  if (!meta) return null;
+  return {
+    baseUrl: meta.baseUrl,
+    modelCheap: meta.cheap,
+    modelPro: meta.pro,
+    modelRouter: meta.router
+  };
+}
+
+/* Заполняет пустые и устаревшие поля пресетами. Ключи и ручные правки не трогает. */
+export function applyPresets(settings) {
+  if (!settings || !settings.ai || !settings.ai.providers) return settings;
+  PROVIDER_IDS.forEach((id) => {
+    const meta = PROVIDERS[id];
+    const conf = settings.ai.providers[id];
+    if (!conf || !meta) return;
+    const cur = String(conf.baseUrl || '').trim();
+    if (!cur || LEGACY_BASE.indexOf(cur) >= 0) {
+      if (meta.baseUrl) conf.baseUrl = meta.baseUrl;
+    }
+    if (!String(conf.modelCheap || '').trim() && meta.cheap) conf.modelCheap = meta.cheap;
+    if (!String(conf.modelPro || '').trim() && meta.pro) conf.modelPro = meta.pro;
+    if (!String(conf.modelRouter || '').trim() && meta.router) conf.modelRouter = meta.router;
+  });
+  return settings;
+}
 
 export function getActiveProvider(settings) {
   const aiConf = (settings && settings.ai) || {};
@@ -56,7 +110,36 @@ export function getActiveProvider(settings) {
   };
 }
 
-/* Кириллица занимает ~2 символа на токен, код и латиница ~3.6 */
+/* ---------------- Security Guard ---------------- */
+
+const SECRET_PATTERNS = [
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bsk-proj-[A-Za-z0-9_-]{16,}\b/g,
+  /\bsk-[A-Za-z0-9_-]{16,}\b/g,
+  /\bAIza[0-9A-Za-z_-]{30,}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._-]{20,}\b/g
+];
+
+export function redactSecrets(text) {
+  let s = String(text == null ? '' : text);
+  if (!s) return '';
+  for (let i = 0; i < SECRET_PATTERNS.length; i++) {
+    s = s.replace(SECRET_PATTERNS[i], '[REDACTED_SECRET]');
+  }
+  return s;
+}
+
+function redactMessages(list) {
+  return (list || []).map((m) => ({
+    role: m.role,
+    content: redactSecrets(m.content)
+  }));
+}
+
+/* ---------------- оценка токенов ---------------- */
+
 export function estimateTokens(text) {
   const s = String(text == null ? '' : text);
   if (!s) return 0;
@@ -69,6 +152,8 @@ export function estimateTokens(text) {
   return Math.round(cyr / 1.9 + other / 3.6);
 }
 
+/* ---------------- транспорт ---------------- */
+
 function sleep(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
 
 function backoff(attempt) {
@@ -77,7 +162,8 @@ function backoff(attempt) {
 }
 
 function transientStatus(s) {
-  return s === 0 || s === 408 || s === 409 || s === 425 || s === 429 || s === 500 || s === 502 || s === 503 || s === 504;
+  return s === 0 || s === 408 || s === 409 || s === 425 || s === 429 ||
+    s === 500 || s === 502 || s === 503 || s === 504;
 }
 
 function providerError(status, detail) {
@@ -94,8 +180,6 @@ function providerError(status, detail) {
   err.transient = transientStatus(status);
   return err;
 }
-
-/* ---------------- транспорт ---------------- */
 
 export async function chatCompletion(options) {
   const o = options || {};
@@ -129,15 +213,16 @@ async function once(o, timeoutMs) {
   if (!model) throw new Error('Не задана модель для активного режима');
 
   const headers = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+  headers.Authorization = 'Bearer ' + apiKey;
   if (o.providerId === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/gitsmith-ai';
     headers['X-Title'] = 'GitSmith AI';
   }
 
+  /* единственная точка отправки: здесь вычищаются все секреты */
   const body = {
     model: model,
-    messages: o.messages || [],
+    messages: redactMessages(o.messages),
     temperature: typeof o.temperature === 'number' ? o.temperature : 0.2,
     max_tokens: o.maxTokens || 8000,
     stream: false
@@ -189,7 +274,7 @@ async function once(o, timeoutMs) {
     text: text,
     finishReason: choice.finish_reason || '',
     usage: {
-      input: Number.isFinite(pt) ? pt : estimateTokens(JSON.stringify(o.messages || [])),
+      input: Number.isFinite(pt) ? pt : estimateTokens(JSON.stringify(body.messages)),
       output: Number.isFinite(ct) ? ct : estimateTokens(text)
     }
   };
@@ -199,8 +284,8 @@ async function once(o, timeoutMs) {
 
 const CONTINUE_SYSTEM = [
   'Ты продолжаешь предыдущий ответ ровно с места обрыва.',
-  'Не повторяй уже написанное, не начинай заново, не добавляй пояснений и markdown.',
-  'Если обрыв внутри тега <file> или <architecture> — продолжай содержимое с того же символа и при необходимости закрой тег.'
+  'Не повторяй написанное, не начинай заново, не добавляй пояснений и markdown.',
+  'Если обрыв внутри тега <file> или <architecture> — продолжай содержимое с того же символа и закрой тег.'
 ].join('\n');
 
 const MERGE_MIN = 40;
@@ -221,9 +306,7 @@ export function mergeContinuation(prev, next) {
   for (let n = Math.min(aLines.length, bLines.length, 15); n >= 2; n--) {
     const tail = aLines.slice(aLines.length - n).join('\n');
     const head = bLines.slice(0, n).join('\n');
-    if (tail && tail === head) {
-      return a + '\n' + bLines.slice(n).join('\n');
-    }
+    if (tail && tail === head) return a + '\n' + bLines.slice(n).join('\n');
   }
   return a + b;
 }
@@ -231,13 +314,11 @@ export function mergeContinuation(prev, next) {
 export async function completeWithContinuation(options) {
   const o = options || {};
   const maxParts = Number(o.maxParts) || 3;
-  let raw = '';
-  let finish = '';
   const usage = { input: 0, output: 0 };
 
   const first = await chatCompletion(o);
-  raw = first.text;
-  finish = first.finishReason;
+  let raw = first.text;
+  let finish = first.finishReason;
   usage.input += first.usage.input;
   usage.output += first.usage.output;
 
@@ -262,10 +343,10 @@ export async function completeWithContinuation(options) {
       retries: 1,
       signal: o.signal
     });
-    const merged = mergeContinuation(raw, cont.text);
     usage.input += cont.usage.input;
     usage.output += cont.usage.output;
-    if (merged.length === raw.length) { finish = 'length'; break; }
+    const merged = mergeContinuation(raw, cont.text);
+    if (merged.length === raw.length) break;
     raw = merged;
     finish = cont.finishReason;
   }
@@ -273,12 +354,12 @@ export async function completeWithContinuation(options) {
   return { text: raw, usage: usage, finishReason: finish, parts: part };
 }
 
-/* ---------------- XML-парсер ответа ---------------- */
+/* ---------------- XML-парсер ---------------- */
 
 function stripOuterFence(text) {
   let t = String(text || '').replace(/^\uFEFF/, '').trim();
-  if (/^```[a-zA-Z]*\s*\n/.test(t) && /```$/.test(t) && t.indexOf('<file') > 0) {
-    t = t.replace(/^```[a-zA-Z]*\s*\n/, '').replace(/```\s*$/, '');
+  if (/^```[a-zA-Z0-9_+-]*\s*\n/.test(t) && t.indexOf('<file') > 0) {
+    t = t.replace(/^```[a-zA-Z0-9_+-]*\s*\n/, '').replace(/```\s*$/, '');
   }
   return t.trim();
 }
@@ -337,22 +418,23 @@ export function parseModelOutput(rawText) {
     const start = m.index + m[0].length;
     const endIdx = text.toLowerCase().indexOf('</file>', start);
 
-    let body = '';
+    let bodyStr = '';
     let incomplete = false;
+
     if (endIdx === -1) {
       const rest = text.slice(start);
       const nextTag = rest.search(/<(architecture|devlog|summary|plan)\b/i);
       const cut = nextTag === -1 ? text.length : start + nextTag;
-      body = text.slice(start, cut);
+      bodyStr = text.slice(start, cut);
       incomplete = true;
       re.lastIndex = cut;
     } else {
-      body = text.slice(start, endIdx);
+      bodyStr = text.slice(start, endIdx);
       re.lastIndex = endIdx + 7;
     }
 
     if (!path) continue;
-    out.files.push({ path: path, content: cleanFileContent(body), incomplete: incomplete });
+    out.files.push({ path: path, content: cleanFileContent(bodyStr), incomplete: incomplete });
   }
 
   const arch = tagText(text, 'architecture');
@@ -361,8 +443,9 @@ export function parseModelOutput(rawText) {
   out.devlog = tagText(text, 'devlog').replace(/\r\n/g, '\n').trim();
 
   if (!out.summary) {
-    const firstLine = text.split('\n').map((l) => l.trim()).filter((l) => l && l[0] !== '<')[0] || '';
-    out.summary = firstLine.slice(0, 240) || (out.files.length ? 'Готово: обновлено файлов ' + out.files.length : 'Готово.');
+    const firstLine = text.split('\n').map((l) => l.trim()).filter((l) => l && l.charAt(0) !== '<')[0] || '';
+    out.summary = firstLine.slice(0, 240) ||
+      (out.files.length ? 'Готово: обновлено файлов ' + out.files.length : 'Готово.');
   }
 
   out.truncated = out.files.some((f) => f.incomplete);
@@ -395,18 +478,18 @@ export const SYSTEM_PROMPT = [
   'ЖЁСТКИЕ ПРАВИЛА:',
   '1. Первый символ ответа — «<». Никаких приветствий и рассуждений вне тегов.',
   '2. Запрещены заглушки: «остальной код без изменений», «...», «// здесь твой код», «TODO».',
-  '3. Внутри <file> только код файла целиком. Без markdown-обёрток и без пояснений.',
-  '4. НИКОГДА не удаляй существующие функции, классы, экспорты и обработчики, если пользователь прямо не просил удалить.',
+  '3. Внутри <file> только код файла целиком, без markdown-обёрток.',
+  '4. НИКОГДА не удаляй существующие функции, классы, экспорты и обработчики без прямого указания.',
   '5. Не ломай публичные имена и сигнатуры модулей из ARCHITECTURE.md.',
   '6. Меняй минимально необходимое; не переписывай файл с нуля из-за локальной задачи.',
   '7. Если правка невозможна без данных — не добавляй <file>, объясни причину в <summary>.',
-  '8. <architecture> и <devlog> необязательны: <architecture> только при изменении структуры, <devlog> — всегда одной строкой.',
+  '8. <architecture> только при изменении структуры, <devlog> — всегда одной строкой.',
   '9. Никаких новых зависимостей без прямого указания пользователя.'
 ].join('\n');
 
 const ROUTER_PROMPT = [
   'Ты — файловый роутер. Выбери файлы, которые нужно прочитать или изменить для задачи.',
-  'Выведи ТОЛЬКО пути, каждый с новой строки, без нумерации, без кавычек, без markdown и без пояснений.',
+  'Выведи ТОЛЬКО пути, каждый с новой строки, без нумерации, кавычек и markdown.',
   'Пути бери строго из ARCHITECTURE.md, символ в символ.',
   'Минимум файлов, максимум 3. Если подходящего файла нет — выведи ARCHITECTURE.md',
   'Пример:',
@@ -457,7 +540,7 @@ function pathsFromArchitecture(arch) {
   return out;
 }
 
-function heuristicPick(task, arch, limit) {
+export function heuristicPick(task, arch, limit) {
   const files = pathsFromArchitecture(arch);
   if (!files.length) return [];
   const words = String(task || '').toLowerCase().split(/[^a-zа-я0-9_]+/i).filter((w) => w.length > 2);
@@ -523,8 +606,7 @@ export async function pickFilePaths(options) {
       signal: o.signal
     });
 
-    const lines = String(res.text).split('\n');
-    const paths = sanitizePaths(lines, arch, limit);
+    const paths = sanitizePaths(String(res.text).split('\n'), arch, limit);
     if (paths.length) return { paths: paths, usage: res.usage };
     return { paths: heuristicPick(task, arch, limit), usage: res.usage };
   } catch (err) {
@@ -550,7 +632,8 @@ function buildPayload(o) {
 
   const files = o.files || [];
   if (files.length) {
-    parts.push('СОДЕРЖИМОЕ ВЫБРАННЫХ ФАЙЛОВ:\n' + files.map((f) => '--- FILE: ' + f.path + ' ---\n' + f.content).join('\n\n'));
+    parts.push('СОДЕРЖИМОЕ ВЫБРАННЫХ ФАЙЛОВ:\n' +
+      files.map((f) => '--- FILE: ' + f.path + ' ---\n' + f.content).join('\n\n'));
   } else {
     parts.push('СОДЕРЖИМОЕ ФАЙЛОВ: не загружено. Если правки невозможны — не добавляй <file>, объясни в <summary>.');
   }
@@ -566,7 +649,11 @@ export async function generateEditPlan(options) {
   const messages = [{ role: 'system', content: SYSTEM_PROMPT }]
     .concat(history)
     .concat([{ role: 'user', content: buildPayload({
-      task: o.task, architecture: o.architecture, devlog: o.devlog, rules: o.rules, files: o.files
+      task: o.task,
+      architecture: o.architecture,
+      devlog: o.devlog,
+      rules: o.rules,
+      files: o.files
     }) }]);
 
   const base = {
@@ -585,7 +672,7 @@ export async function generateEditPlan(options) {
     onContinue: o.onContinue
   };
 
-  let res = await completeWithContinuation(base);
+  const res = await completeWithContinuation(base);
   let parsed = parseModelOutput(res.text);
 
   if (!parsed.files.length && !parsed.architecture && !parsed.devlog) {
@@ -600,8 +687,7 @@ export async function generateEditPlan(options) {
     }));
     res.usage.input += retry.usage.input;
     res.usage.output += retry.usage.output;
-    res.text = retry.text;
-    parsed = parseModelOutput(res.text);
+    parsed = parseModelOutput(retry.text);
     res.finishReason = retry.finishReason;
   }
 
@@ -681,11 +767,11 @@ export async function generateInterviewQuestions(options) {
     if (!raw || raw.indexOf('|') < 0) return;
     const parts = raw.split('|');
     const question = parts[0].replace(/^\s*[-*\d.)]+\s*/, '').trim();
-    const options = String(parts.slice(1).join('|')).split(';')
+    const options2 = String(parts.slice(1).join('|')).split(';')
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 5);
-    if (question && options.length) out.push({ id: 'q' + out.length, question: question.slice(0, 90), options: options });
+    if (question && options2.length) out.push({ id: 'q' + out.length, question: question.slice(0, 90), options: options2 });
   });
 
   return { questions: out.slice(0, 4), usage: res.usage };
