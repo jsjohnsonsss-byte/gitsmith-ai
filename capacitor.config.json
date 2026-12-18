@@ -2,9 +2,12 @@
   "appId": "ai.gitsmith.app",
   "appName": "GitSmith AI",
   "webDir": "www",
+  "backgroundColor": "#0B0D12",
   "android": {
+    "backgroundColor": "#0B0D12",
     "webContentsDebuggingEnabled": false,
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "initialFocus": false
   },
   "server": {
     "androidScheme": "https"
@@ -12,6 +15,11 @@
   "plugins": {
     "CapacitorHttp": {
       "enabled": true
+    },
+    "StatusBar": {
+      "style": "DARK",
+      "backgroundColor": "#0B0D12",
+      "overlaysWebView": false
     }
   }
 }
